@@ -41,23 +41,37 @@ bool SeriesProcessing::AddSum(int leftSignal, int rightSignal, QString& errorMes
 }
 
 bool SeriesProcessing::AddDerived(int leftSignal, int rightSignal, SeriesOperation operation,
-                                  QString& errorMessage, bool interpolate, bool holdPrevious) {
+                                  QString& errorMessage, bool interpolate, bool holdPrevious,
+                                  DisplayTransform leftTransform, DisplayTransform rightTransform) {
     errorMessage.clear();
     if (interpolate && holdPrevious) {
         errorMessage = QStringLiteral("请选择一种时间对齐模式");
         return false;
     }
     const int count = static_cast<int>(format_.signalFormats.size());
-    if (leftSignal < 0 || rightSignal < 0 || leftSignal >= count || rightSignal >= count) {
+    const auto valid = [&](int id) { return id >= 0 ? id < count : id >= -definitions_.size(); };
+    if (!valid(leftSignal) || !valid(rightSignal)) {
         errorMessage = QStringLiteral("派生信号索引无效");
         return false;
     }
-    if (leftSignal == rightSignal) {
+    if (leftSignal == rightSignal && leftTransform == rightTransform) {
         errorMessage = QStringLiteral("请选择两个不同的信号");
         return false;
     }
-    const auto& left = format_.signalFormats[static_cast<size_t>(leftSignal)];
-    const auto& right = format_.signalFormats[static_cast<size_t>(rightSignal)];
+    if (!std::isfinite(leftTransform.scale) || !std::isfinite(leftTransform.offset)
+        || !std::isfinite(rightTransform.scale) || !std::isfinite(rightTransform.offset)) {
+        errorMessage = QStringLiteral("倍率和偏移必须为有限数值"); return false;
+    }
+    if (definitions_.size() >= 128) { errorMessage = QStringLiteral("临时信号最多 128 条，请清空后重新创建"); return false; }
+    const auto field = [&](int id) {
+        if (id >= 0) return format_.signalFormats[size_t(id)];
+        SignalFormat signal;
+        signal.name = QStringLiteral("临时 #%1").arg(-id);
+        signal.description.clear();
+        signal.unit = definitions_[DerivedStorageIndex(id)].unit;
+        return signal;
+    };
+    const auto left = field(leftSignal), right = field(rightSignal);
     if (left.unit != right.unit) {
         errorMessage = QStringLiteral("两个信号单位不同（%1 / %2），不能直接运算")
                            .arg(left.unit.isEmpty() ? QStringLiteral("无单位") : left.unit,
@@ -67,7 +81,8 @@ bool SeriesProcessing::AddDerived(int leftSignal, int rightSignal, SeriesOperati
     for (const auto& existing : definitions_) {
         if (existing.leftSignal == leftSignal && existing.rightSignal == rightSignal
             && existing.operation == operation && existing.interpolate == interpolate
-            && existing.holdPrevious == holdPrevious) {
+            && existing.holdPrevious == holdPrevious
+            && existing.leftTransform == leftTransform && existing.rightTransform == rightTransform) {
             errorMessage = QStringLiteral("该关系图已经存在");
             return false;
         }
@@ -79,6 +94,8 @@ bool SeriesProcessing::AddDerived(int leftSignal, int rightSignal, SeriesOperati
     definition.operation = operation;
     definition.interpolate = interpolate;
     definition.holdPrevious = holdPrevious;
+    definition.leftTransform = leftTransform;
+    definition.rightTransform = rightTransform;
     const QString operationName = operation == SeriesOperation::Difference
         ? QStringLiteral("差值") : QStringLiteral("和值");
     const QString symbol = operation == SeriesOperation::Difference
@@ -87,6 +104,10 @@ bool SeriesProcessing::AddDerived(int leftSignal, int rightSignal, SeriesOperati
                            .arg(operationName, left.DisplayName(), symbol, right.DisplayName(),
                                 left.QualifiedDisplayName(), right.QualifiedDisplayName());
     definition.unit = left.unit;
+    if (!leftTransform.IsIdentity() || !rightTransform.IsIdentity())
+        definition.title = QStringLiteral("(%1 × %2 + %3) %4 (%5 × %6 + %7)")
+            .arg(left.QualifiedDisplayName()).arg(leftTransform.scale).arg(leftTransform.offset)
+            .arg(symbol, right.QualifiedDisplayName()).arg(rightTransform.scale).arg(rightTransform.offset);
     if (interpolate) definition.title += QStringLiteral(" [B 按 A 时间线性插值]");
     if (holdPrevious) definition.title += QStringLiteral(" [共同时间轴·前值保持]");
     definitions_.append(definition);
@@ -97,8 +118,8 @@ bool SeriesProcessing::AddDerived(int leftSignal, int rightSignal, SeriesOperati
 void SeriesProcessing::RemoveDerivedSignal(int displayIndex) {
     const int index = DerivedStorageIndex(displayIndex);
     if (displayIndex >= 0 || index < 0 || index >= definitions_.size()) return;
-    definitions_.removeAt(index);
-    InitializeDerivedSeries();
+    // Closing a plot must not invalidate IDs used by downstream expressions.
+    definitions_[index].visible = false;
 }
 
 void SeriesProcessing::ClearDerivedSignals() {
@@ -111,17 +132,24 @@ void SeriesProcessing::InitializeDerivedSeries() {
     for (int i = 0; i < definitions_.size(); ++i) {
         derivedSeries_[i].name = definitions_[i].title;
         derivedSeries_[i].unit = definitions_[i].unit;
-        derivedSeries_[i].samples.clear();
     }
 }
 
 void SeriesProcessing::RebuildDerived(const QVector<Series>& source) {
     InitializeDerivedSeries();
+    ClearDerivedSamples();
     for (int definitionIndex = 0; definitionIndex < definitions_.size(); ++definitionIndex) {
         const auto& definition = definitions_[definitionIndex];
         if (definition.leftSignal >= source.size() || definition.rightSignal >= source.size()) continue;
-        const auto& left = source[definition.leftSignal].samples;
-        const auto& right = source[definition.rightSignal].samples;
+        const auto samples = [&](int id) -> const QVector<QPointF>& {
+            return id >= 0 ? source[id].samples : derivedSeries_[DerivedStorageIndex(id)].samples;
+        };
+        const auto& left = samples(definition.leftSignal);
+        const auto& right = samples(definition.rightSignal);
+        const auto evaluate = [&](double a, double b) {
+            a = definition.leftTransform.Apply(a); b = definition.rightTransform.Apply(b);
+            return definition.operation == SeriesOperation::Difference ? a - b : a + b;
+        };
         auto& output = derivedSeries_[definitionIndex].samples;
         output.reserve(std::min(left.size(), right.size()));
 
@@ -132,10 +160,9 @@ void SeriesProcessing::RebuildDerived(const QVector<Series>& source) {
                 const double x = std::min(left[a].x(), right[b].x());
                 while (a < left.size() && left[a].x() <= x) lastA = left[a++].y();
                 while (b < right.size() && right[b].x() <= x) lastB = right[b++].y();
-                const double value = definition.operation == SeriesOperation::Difference ? lastA - lastB : lastA + lastB;
+                const double value = evaluate(lastA, lastB);
                 output.append({x, std::isfinite(value) ? value : qQNaN()});
             }
-            MakeSteps(output);
             continue;
         }
         if (definition.interpolate) {
@@ -152,8 +179,7 @@ void SeriesProcessing::RebuildDerived(const QVector<Series>& source) {
                         / (right[next].x() - right[next - 1].x());
                     value = std::lerp(right[next - 1].y(), right[next].y(), ratio);
                 }
-                const double result = definition.operation == SeriesOperation::Difference
-                    ? point.y() - value : point.y() + value;
+                const double result = evaluate(point.y(), value);
                 // Missing brackets break the curve rather than connecting across missing data.
                 output.append({point.x(), std::isfinite(result) ? result : qQNaN()});
             }
@@ -167,9 +193,7 @@ void SeriesProcessing::RebuildDerived(const QVector<Series>& source) {
             const double rightX = right[rightIndex].x();
             const double tolerance = 1e-9 * std::max({1.0, std::abs(leftX), std::abs(rightX)});
             if (std::abs(leftX - rightX) <= tolerance) {
-                const double value = definition.operation == SeriesOperation::Difference
-                    ? left[leftIndex].y() - right[rightIndex].y()
-                    : left[leftIndex].y() + right[rightIndex].y();
+                const double value = evaluate(left[leftIndex].y(), right[rightIndex].y());
                 if (std::isfinite(value)) output.append(QPointF(leftX, value));
                 ++leftIndex;
                 ++rightIndex;
@@ -180,6 +204,9 @@ void SeriesProcessing::RebuildDerived(const QVector<Series>& source) {
             }
         }
     }
+    // Step corners are presentation-only and never feed downstream arithmetic.
+    for (int i = 0; i < definitions_.size(); ++i)
+        if (definitions_[i].holdPrevious) MakeSteps(derivedSeries_[i].samples);
 }
 
 void SeriesProcessing::MakeSteps(QVector<QPointF>& samples) {
@@ -195,6 +222,7 @@ void SeriesProcessing::MakeSteps(QVector<QPointF>& samples) {
 
 void SeriesProcessing::SetDerivedSamples(const QVector<Series>& samples) {
     InitializeDerivedSeries();
+    ClearDerivedSamples();
     for (int i = 0; i < std::min(samples.size(), derivedSeries_.size()); ++i)
         derivedSeries_[i].samples = samples[i].samples;
 }
@@ -206,12 +234,15 @@ void SeriesProcessing::ClearDerivedSamples() {
 void SeriesProcessing::AppendLive(quint64 sampleIndex, const QVector<double>& values,
                                   int maxSamplesPerSignal) {
     maxSamplesPerSignal = std::max(1, maxSamplesPerSignal);
+    QVector<double> computed(definitions_.size(), qQNaN());
     for (int i = 0; i < definitions_.size(); ++i) {
         const auto& definition = definitions_[i];
         if (definition.leftSignal >= values.size() || definition.rightSignal >= values.size()) continue;
-        const double value = definition.operation == SeriesOperation::Difference
-            ? values[definition.leftSignal] - values[definition.rightSignal]
-            : values[definition.leftSignal] + values[definition.rightSignal];
+        const auto input = [&](int id) { return id >= 0 ? values[id] : computed[DerivedStorageIndex(id)]; };
+        const double a = definition.leftTransform.Apply(input(definition.leftSignal));
+        const double b = definition.rightTransform.Apply(input(definition.rightSignal));
+        const double value = definition.operation == SeriesOperation::Difference ? a - b : a + b;
+        computed[i] = value;
         if (!std::isfinite(value)) continue;
         auto& samples = derivedSeries_[i].samples;
         if (definition.holdPrevious && !samples.isEmpty() && samples.last().x() < double(sampleIndex))

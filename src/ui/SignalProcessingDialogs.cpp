@@ -58,15 +58,14 @@ pat::DisplayTransform SignalTransformDialog::Transform() const {
 DifferenceDialog::DifferenceDialog(const pat::FormatDefinition& format,
                                    int initialLeft,
                                    int initialRight,
-                                   QWidget* parent)
+                                   QWidget* parent,
+                                   const QVector<pat::DerivedSeriesDefinition>& definitions)
     : QDialog(parent) {
-    setWindowTitle(tr("信号做差 / 差值趋势"));
+    setWindowTitle(tr("信号运算"));
     setMinimumWidth(560);
     auto* layout = new QVBoxLayout(this);
     auto* explanation = new QLabel(
-        tr("选择 A、B 后生成独立的差值趋势子图，可重复创建多组对比。\n"
-           "使用原始解析值（不含显示比例/平移），两信号单位须一致。\n"
-           "无共同时间范围时仍无有效差值。"), this);
+        tr("不使用曲线显示变换。两信号单位须一致，且具有共同时间范围。"), this);
     explanation->setWordWrap(true);
     layout->addWidget(explanation);
 
@@ -82,12 +81,18 @@ DifferenceDialog::DifferenceDialog(const pat::FormatDefinition& format,
     rightCombo_ = new QComboBox(this);
     rightCombo_->setObjectName(QStringLiteral("differenceRightCombo"));
     QStringList signalLabels;
+    QVector<int> signalIds;
     for (int i = 0; i < static_cast<int>(format.signalFormats.size()); ++i) {
         const auto& signal = format.signalFormats[static_cast<size_t>(i)];
         const QString name = signal.QualifiedDisplayName();
         const QString label = signal.unit.isEmpty() ? name
             : tr("%1 (%2)").arg(name, signal.unit);
         signalLabels.append(label);
+        signalIds.append(i);
+    }
+    for (int i = 0; i < definitions.size(); ++i) {
+        signalLabels.append(tr("临时 #%1：%2").arg(i + 1).arg(definitions[i].title));
+        signalIds.append(pat::SeriesProcessing::DerivedDisplayIndex(i));
     }
     form->addRow(tr("运算"), operationCombo_);
     alignmentCombo_ = new QComboBox(this);
@@ -96,7 +101,7 @@ DifferenceDialog::DifferenceDialog(const pat::FormatDefinition& format,
     alignmentCombo_->addItem(tr("按 A 时间线性插值 B（适合异步连续信号）"), 1);
     alignmentCombo_->addItem(tr("严格同时间（不插值）"), 0);
     form->addRow(tr("时间对齐"), alignmentCombo_);
-    auto addPicker = [this, form, signalLabels](QComboBox* combo, int initial, const QString& side) {
+    auto addPicker = [this, form, signalLabels, signalIds](QComboBox* combo, int initial, const QString& side) {
         auto* box = new QWidget(this);
         auto* rows = new QVBoxLayout(box);
         rows->setContentsMargins(0, 0, 0, 0);
@@ -106,13 +111,13 @@ DifferenceDialog::DifferenceDialog(const pat::FormatDefinition& format,
         search->setClearButtonEnabled(true);
         rows->addWidget(search);
         rows->addWidget(combo);
-        for (int i = 0; i < signalLabels.size(); ++i) combo->addItem(signalLabels[i], i);
+        for (int i = 0; i < signalLabels.size(); ++i) combo->addItem(signalLabels[i], signalIds[i]);
         combo->setCurrentIndex(std::max(0, combo->findData(initial)));
-        connect(search, &QLineEdit::textChanged, combo, [combo, signalLabels](const QString& text) {
+        connect(search, &QLineEdit::textChanged, combo, [combo, signalLabels, signalIds](const QString& text) {
             const int previous = combo->currentIndex() < 0 ? -1 : combo->currentData().toInt();
             combo->clear();
             for (int i = 0; i < signalLabels.size(); ++i) {
-                if (signalLabels[i].contains(text.trimmed(), Qt::CaseInsensitive)) combo->addItem(signalLabels[i], i);
+                if (signalLabels[i].contains(text.trimmed(), Qt::CaseInsensitive)) combo->addItem(signalLabels[i], signalIds[i]);
             }
             const int restored = combo->findData(previous);
             if (restored >= 0) combo->setCurrentIndex(restored);
@@ -121,6 +126,21 @@ DifferenceDialog::DifferenceDialog(const pat::FormatDefinition& format,
     };
     addPicker(leftCombo_, initialLeft, QStringLiteral("A"));
     addPicker(rightCombo_, initialRight, QStringLiteral("B"));
+    const auto addTransform = [&](const QString& side, QDoubleSpinBox*& scale, QDoubleSpinBox*& offset) {
+        auto* row = new QWidget(this);
+        auto* fields = new QHBoxLayout(row);
+        fields->setContentsMargins(0, 0, 0, 0);
+        scale = new QDoubleSpinBox(row); offset = new QDoubleSpinBox(row);
+        scale->setObjectName(QStringLiteral("operand%1Scale").arg(side));
+        offset->setObjectName(QStringLiteral("operand%1Offset").arg(side));
+        for (auto* spin : {scale, offset}) { spin->setDecimals(12); spin->setRange(-1e12, 1e12); }
+        scale->setValue(1);
+        fields->addWidget(new QLabel(tr("倍率"), row)); fields->addWidget(scale);
+        fields->addWidget(new QLabel(tr("偏移"), row)); fields->addWidget(offset);
+        form->addRow(tr("%1 换算").arg(side), row);
+    };
+    addTransform(QStringLiteral("A"), leftScale_, leftOffset_);
+    addTransform(QStringLiteral("B"), rightScale_, rightOffset_);
     layout->addLayout(form);
 
     auto* swap = new QPushButton(tr("交换 A / B"), this);
@@ -132,6 +152,9 @@ DifferenceDialog::DifferenceDialog(const pat::FormatDefinition& format,
         findChild<QLineEdit*>(QStringLiteral("differenceBSearch"))->clear();
         leftCombo_->setCurrentIndex(leftCombo_->findData(right));
         rightCombo_->setCurrentIndex(rightCombo_->findData(left));
+        const auto a = LeftTransform(), b = RightTransform();
+        leftScale_->setValue(b.scale); leftOffset_->setValue(b.offset);
+        rightScale_->setValue(a.scale); rightOffset_->setValue(a.offset);
     });
     auto* preview = new QLabel(this);
     preview->setObjectName(QStringLiteral("differencePreview"));
@@ -140,21 +163,28 @@ DifferenceDialog::DifferenceDialog(const pat::FormatDefinition& format,
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
     buttons->button(QDialogButtonBox::Ok)->setText(tr("创建趋势图"));
-    auto validate = [this, format, preview, buttons, swap]() {
+    auto validate = [this, format, definitions, preview, buttons, swap]() {
         pat::SeriesProcessing validation;
         validation.Reset(format);
         QString error;
-        const bool valid = validation.AddDerived(LeftSignal(), RightSignal(), Operation(), error, Interpolate(), HoldPrevious());
-        if (LeftSignal() < 0 || RightSignal() < 0) error = tr("没有匹配信号，请调整搜索条件并选择 A、B。");
+        for (const auto& d : definitions)
+            validation.AddDerived(d.leftSignal, d.rightSignal, d.operation, error, d.interpolate, d.holdPrevious, d.leftTransform, d.rightTransform);
+        const bool selected = leftCombo_->currentIndex() >= 0 && rightCombo_->currentIndex() >= 0;
+        const bool valid = selected && validation.AddDerived(LeftSignal(), RightSignal(), Operation(), error, Interpolate(), HoldPrevious(), LeftTransform(), RightTransform());
+        if (!selected) error = tr("没有匹配信号，请调整搜索条件并选择 A、B。");
         buttons->button(QDialogButtonBox::Ok)->setEnabled(valid);
-        swap->setEnabled(LeftSignal() >= 0 && RightSignal() >= 0);
-        preview->setText(valid ? tr("趋势：%1 %2 %3").arg(leftCombo_->currentText(),
-            Operation() == pat::SeriesOperation::Difference ? QStringLiteral("−") : QStringLiteral("+"),
-            rightCombo_->currentText()) : error);
+        swap->setEnabled(selected);
+        preview->setText(valid ? tr("临时 #%1 = (A × %2 + %3) %4 (B × %5 + %6)")
+            .arg(definitions.size() + 1).arg(LeftTransform().scale).arg(LeftTransform().offset)
+            .arg(Operation() == pat::SeriesOperation::Difference ? QStringLiteral("−") : QStringLiteral("+"))
+            .arg(RightTransform().scale).arg(RightTransform().offset) : error);
     };
     connect(leftCombo_, &QComboBox::currentIndexChanged, this, validate);
     connect(rightCombo_, &QComboBox::currentIndexChanged, this, validate);
     connect(operationCombo_, &QComboBox::currentIndexChanged, this, validate);
+    connect(alignmentCombo_, &QComboBox::currentIndexChanged, this, validate);
+    for (auto* spin : {leftScale_, leftOffset_, rightScale_, rightOffset_})
+        connect(spin, &QDoubleSpinBox::valueChanged, this, validate);
     validate();
     connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
@@ -180,3 +210,6 @@ bool DifferenceDialog::Interpolate() const {
 bool DifferenceDialog::HoldPrevious() const {
     return alignmentCombo_->currentData().toInt() == 2;
 }
+
+pat::DisplayTransform DifferenceDialog::LeftTransform() const { return {leftScale_->value(), leftOffset_->value()}; }
+pat::DisplayTransform DifferenceDialog::RightTransform() const { return {rightScale_->value(), rightOffset_->value()}; }

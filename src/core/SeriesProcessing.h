@@ -13,6 +13,7 @@ struct DisplayTransform {
 
     bool IsIdentity() const;
     double Apply(double value) const { return value * scale + offset; }
+    bool operator==(const DisplayTransform&) const = default;
 };
 
 enum class SeriesOperation { Difference, Sum };
@@ -25,6 +26,8 @@ struct DerivedSeriesDefinition {
     QString unit;
     bool interpolate = false;
     bool holdPrevious = false;
+    DisplayTransform leftTransform, rightTransform;
+    bool visible = true;
 };
 
 class SeriesProcessing {
@@ -36,7 +39,8 @@ public:
     void ResetTransform(int signalIndex);
 
     bool AddDerived(int leftSignal, int rightSignal, SeriesOperation operation,
-                    QString& errorMessage, bool interpolate = false, bool holdPrevious = false);
+                    QString& errorMessage, bool interpolate = false, bool holdPrevious = false,
+                    DisplayTransform leftTransform = {}, DisplayTransform rightTransform = {});
     bool AddDifference(int leftSignal, int rightSignal, QString& errorMessage);
     bool AddSum(int leftSignal, int rightSignal, QString& errorMessage);
     void RemoveDerivedSignal(int displayIndex);

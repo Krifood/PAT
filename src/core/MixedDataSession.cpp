@@ -45,7 +45,14 @@ bool MixedDataSession::LoadSignals(const QVector<int>& signalIndices,
     const qsizetype rawBudget = alignments.isEmpty() ? cacheBudgetBytes_ : cacheBudgetBytes_ / 2;
     if (!reader_.ReadSignals(normalized, rawBudget, loaded, errorMessage, window, isCancelled)) return false;
     QVector<pat::Series> relations;
+    const bool graphMode = std::any_of(alignments.begin(), alignments.end(), [](const auto& a) {
+        return a.operation >= 0 && (std::any_of(a.indices.begin(), a.indices.end(), [](int id) { return id < 0; })
+            || a.leftTransform != DisplayTransform{} || a.rightTransform != DisplayTransform{});
+    });
+    if (graphMode && !reader_.ReadDerivedGraph(alignments, cacheBudgetBytes_ / 2,
+            relations, loaded, errorMessage, window, isCancelled)) return false;
     for (const auto& alignment : alignments) {
+        if (graphMode) break;
         MixedReadResult paired;
         if (!reader_.ReadAlignedSignals(alignment.indices, cacheBudgetBytes_ / (2 * alignments.size()),
                 paired, errorMessage, window, isCancelled, alignment.operation,

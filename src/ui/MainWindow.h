@@ -84,7 +84,8 @@ private:
     void ShowSignalTransformDialog(int signalIndex);
     void ShowDifferenceDialog(const QVector<int>& suggestedSignals);
     bool CreateDerived(int leftSignal, int rightSignal, pat::SeriesOperation operation,
-                       QString& errorMessage, bool interpolate = false, bool holdPrevious = false);
+                       QString& errorMessage, bool interpolate = false, bool holdPrevious = false,
+                       pat::DisplayTransform leftTransform = {}, pat::DisplayTransform rightTransform = {});
     bool CreateDifference(int leftSignal, int rightSignal, QString& errorMessage);
     bool CreateSum(int leftSignal, int rightSignal, QString& errorMessage);
     void ApplyTheme(AppThemeId id, bool persist = true);

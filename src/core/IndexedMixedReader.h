@@ -2,6 +2,7 @@
 
 #include "core/FormatDefinition.h"
 #include "core/RecordParser.h"
+#include "core/SeriesProcessing.h"
 
 #include <QByteArray>
 #include <QString>
@@ -31,6 +32,7 @@ struct MixedAlignment {
     int operation = -1;
     bool interpolate = false;
     bool holdPrevious = false;
+    DisplayTransform leftTransform, rightTransform;
     bool operator==(const MixedAlignment&) const = default;
 };
 
@@ -82,6 +84,11 @@ public:
                             bool interpolate = false, bool holdPrevious = false) const;
 
     bool IsOpen() const { return !path_.isEmpty(); }
+    // Evaluate the dependency graph on raw events, reducing only final outputs.
+    bool ReadDerivedGraph(const QVector<MixedAlignment>& graph, qsizetype budget,
+                          QVector<Series>& relations, MixedReadResult& statistics, QString& error,
+                          const MixedReadWindow& window = {},
+                          const std::function<bool()>& cancelled = {}) const;
     const QString& Path() const { return path_; }
     const QVector<MixedChunkIndex>& Index() const { return index_; }
     quint64 RecordCount() const;

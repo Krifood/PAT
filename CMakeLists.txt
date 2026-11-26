@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(ParamAnalysisTool
-  VERSION 0.1.5
+  VERSION 0.1.6
   LANGUAGES CXX
 )
 
@@ -51,6 +51,7 @@ add_library(pat_core
   src/core/InputReader.cpp
   src/core/IndexedMixedReader.cpp
   src/core/AlignedMixedReader.cpp
+  src/core/DerivedMixedReader.cpp
   src/core/LiveDataSession.cpp
   src/core/MixedDataSession.cpp
   src/core/RecordDecoder.cpp

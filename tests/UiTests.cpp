@@ -997,6 +997,22 @@ void UiTests::differencePickerSearchSwapAndCreate() {
     QVERIFY(window.seriesProcessing_.DerivedDefinitions().first().holdPrevious);
     QCOMPARE(window.dataViewTabs_->currentWidget(), window.chartArea_);
 
+    DifferenceDialog chainDialog(window.formatDocument_.Format(), -1, 0, nullptr,
+                                 window.seriesProcessing_.DerivedDefinitions());
+    QCOMPARE(chainDialog.LeftSignal(), -1);
+    auto* coefficient = chainDialog.findChild<QDoubleSpinBox*>("operandAScale");
+    auto* offset = chainDialog.findChild<QDoubleSpinBox*>("operandAOffset");
+    QVERIFY(coefficient && offset);
+    coefficient->setValue(2); offset->setValue(10);
+    QCOMPARE(chainDialog.LeftTransform().scale, 2.0);
+    QCOMPARE(chainDialog.LeftTransform().offset, 10.0);
+    QVERIFY(chainDialog.findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->isEnabled());
+    QVERIFY(window.CreateDerived(-1, 0, pat::SeriesOperation::Sum, error, false, true, {2,10}));
+    window.HandleHideSignalsRequested({-1});
+    QCOMPARE(window.seriesProcessing_.DerivedDefinitions().size(), 2);
+    QVERIFY(!window.seriesProcessing_.DerivedDefinitions()[0].visible);
+    QCOMPARE(window.seriesProcessing_.DerivedDefinitions()[1].leftSignal, -1);
+
     SignalChartView view;
     QVector<pat::Series> source(1);
     view.Configure("difference", {}, "s", false, {Qt::cyan}, {-1}, {{}}, &source, -1, 1, 0, 1, 0);

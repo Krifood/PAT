@@ -1289,8 +1289,9 @@ void MainWindow::UpdateCharts() {
     const auto& definitions = seriesProcessing_.DerivedDefinitions();
     for (int i = 0; i < definitions.size(); ++i) {
         const auto& definition = definitions[i];
+        if (!definition.visible) continue;
         groups.append({{pat::SeriesProcessing::DerivedDisplayIndex(i)},
-                       definition.title, definition.unit, false});
+                       tr("临时 #%1 · %2").arg(i + 1).arg(definition.title), definition.unit, false});
     }
     chartArea_->SetDisplayGroups(groups);
     chartArea_->SetDerivedSeries(&seriesProcessing_.DerivedSeries());
@@ -1330,12 +1331,13 @@ void MainWindow::RequestMixedSignalsForCurrentView() {
     QVector<int> required;
     QVector<pat::MixedAlignment> alignments;
     if (spatial && trajectoryView_) {
-        for (const auto& group : trajectoryView_->SelectedSignalGroups()) alignments.append({group, -1});
+        for (const auto& group : trajectoryView_->SelectedSignalGroups()) alignments.append({group, -1, false, false, {}, {}});
     } else {
         if (signalTreeController_) required = signalTreeController_->CollectCheckedSignalIndices();
         for (const auto& definition : seriesProcessing_.DerivedDefinitions()) {
             alignments.append({{definition.leftSignal, definition.rightSignal},
-                definition.operation == pat::SeriesOperation::Difference ? 0 : 1, definition.interpolate, definition.holdPrevious});
+                definition.operation == pat::SeriesOperation::Difference ? 0 : 1, definition.interpolate, definition.holdPrevious,
+                definition.leftTransform, definition.rightTransform});
         }
     }
     mixedLoader_->Request(mixedDataSession_, required, mixedWindow_, alignments);
@@ -1650,17 +1652,17 @@ void MainWindow::ShowSignalTransformDialog(int signalIndex) {
 }
 
 void MainWindow::ShowDifferenceDialog(const QVector<int>& suggestedSignals) {
-    if (!formatDocument_.HasFormat() || formatDocument_.Format().signalFormats.size() < 2) {
-        QMessageBox::information(this, tr("信号做差"), tr("请先加载包含至少两条信号的格式或数据。"));
+    if (!formatDocument_.HasFormat() || formatDocument_.Format().signalFormats.empty()) {
+        QMessageBox::information(this, tr("信号运算"), tr("请先加载格式或数据。"));
         return;
     }
     const int initialLeft = suggestedSignals.value(0, 0);
     const int initialRight = suggestedSignals.value(1,
         formatDocument_.Format().signalFormats.size() > 1 ? 1 : 0);
-    DifferenceDialog dialog(formatDocument_.Format(), initialLeft, initialRight, this);
+    DifferenceDialog dialog(formatDocument_.Format(), initialLeft, initialRight, this, seriesProcessing_.DerivedDefinitions());
     if (dialog.exec() != QDialog::Accepted) return;
     QString error;
-    if (!CreateDerived(dialog.LeftSignal(), dialog.RightSignal(), dialog.Operation(), error, dialog.Interpolate(), dialog.HoldPrevious())) {
+    if (!CreateDerived(dialog.LeftSignal(), dialog.RightSignal(), dialog.Operation(), error, dialog.Interpolate(), dialog.HoldPrevious(), dialog.LeftTransform(), dialog.RightTransform())) {
         QMessageBox::information(this, tr("无法创建关系图"), error);
     } else {
 #ifdef PAT_ENABLE_QT_CHARTS
@@ -1670,8 +1672,9 @@ void MainWindow::ShowDifferenceDialog(const QVector<int>& suggestedSignals) {
 }
 
 bool MainWindow::CreateDerived(int leftSignal, int rightSignal,
-                               pat::SeriesOperation operation, QString& errorMessage, bool interpolate, bool holdPrevious) {
-    if (!seriesProcessing_.AddDerived(leftSignal, rightSignal, operation, errorMessage, interpolate, holdPrevious)) return false;
+                               pat::SeriesOperation operation, QString& errorMessage, bool interpolate, bool holdPrevious,
+                               pat::DisplayTransform leftTransform, pat::DisplayTransform rightTransform) {
+    if (!seriesProcessing_.AddDerived(leftSignal, rightSignal, operation, errorMessage, interpolate, holdPrevious, leftTransform, rightTransform)) return false;
     if (!mixedMode_) {
         seriesProcessing_.RebuildDerived(liveMode_ ? liveSession_.SeriesData() : dataSession_.Series());
     }

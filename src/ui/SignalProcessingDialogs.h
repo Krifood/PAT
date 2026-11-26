@@ -30,17 +30,22 @@ public:
     DifferenceDialog(const pat::FormatDefinition& format,
                      int initialLeft,
                      int initialRight,
-                     QWidget* parent = nullptr);
+                     QWidget* parent = nullptr,
+                     const QVector<pat::DerivedSeriesDefinition>& definitions = {});
 
     int LeftSignal() const;
     int RightSignal() const;
     pat::SeriesOperation Operation() const;
     bool Interpolate() const;
     bool HoldPrevious() const;
+    pat::DisplayTransform LeftTransform() const;
+    pat::DisplayTransform RightTransform() const;
 
 private:
     QComboBox* operationCombo_ = nullptr;
     QComboBox* alignmentCombo_ = nullptr;
     QComboBox* leftCombo_ = nullptr;
     QComboBox* rightCombo_ = nullptr;
+    QDoubleSpinBox *leftScale_ = nullptr, *leftOffset_ = nullptr;
+    QDoubleSpinBox *rightScale_ = nullptr, *rightOffset_ = nullptr;
 };

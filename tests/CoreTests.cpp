@@ -704,6 +704,13 @@ void CoreTests::indexedFixedRecordsAndCrossStreamPairing() {
     QVERIFY2(reader.ReadAlignedSignals({0,1}, 128*1024, result, error), qPrintable(error));
     for (int i = 0; i < result.series[0].samples.size(); ++i)
         QCOMPARE(result.series[1].samples[i].y(), result.series[0].samples[i].y()*2);
+    QVector<pat::Series> fixedDerived;
+    pat::MixedReadResult fixedStats;
+    QVERIFY2(reader.ReadDerivedGraph({{{0,1}, 0, false, false, {2,10}, {}},
+                                     {{-1,0}, 0, false, false, {}, {}}},
+        32*1024*1024, fixedDerived, fixedStats, error, {100,110}), qPrintable(error));
+    QCOMPARE(fixedDerived[1].samples.size(), 6);
+    for (const auto& point : fixedDerived[1].samples) QCOMPARE(point.y(), 10.0);
 
     const QByteArray single = SyntheticVmcLog(10000, false);
     const int headerSize = 84 + 22 + QByteArray("temp@i16,count@u8,energy@u64").size();
@@ -806,6 +813,35 @@ void CoreTests::indexedFixedRecordsAndCrossStreamPairing() {
         [](const QPointF& p) { return std::isfinite(p.y()); }), 198);
     QCOMPARE(result.relation.samples.size(), 201); // two unmatched starts and a segment break
 
+    QVector<pat::MixedAlignment> graph{
+        {{0,3}, 0, true, false, {2,10}, {}},
+        {{-1,0}, 0, false, false, {}, {}},
+        {{-2,-1}, 1, false, true, {2,0}, {0,0}}
+    };
+    QVector<pat::Series> temporary;
+    pat::MixedReadResult graphStats;
+    QVERIFY2(reader.ReadDerivedGraph(graph, 16*1024*1024, temporary, graphStats, error), qPrintable(error));
+    QCOMPARE(temporary.size(), 3);
+    int finite = 0;
+    for (const auto& p : temporary[1].samples) if (std::isfinite(p.y())) {
+        ++finite; QVERIFY(std::abs(p.y() - 10.1) < 1e-9);
+    }
+    QCOMPARE(finite, 198); // no interpolation across source-segment boundaries
+    for (const auto& p : temporary[2].samples) if (std::isfinite(p.y())) QVERIFY(std::abs(p.y() - 20.2) < 1e-9);
+    QVERIFY2(reader.ReadDerivedGraph(graph, 16*1024*1024, temporary, graphStats, error, {500,500}), qPrintable(error));
+    QCOMPARE(temporary[1].samples.size(), 1);
+    QVERIFY(std::abs(temporary[1].samples.first().y() - 10.1) < 1e-9);
+    QVERIFY(!reader.ReadDerivedGraph(graph, 16*1024*1024, temporary, graphStats, error, {}, [] { return true; }));
+    graph[0].indices[0] = -1;
+    QVERIFY(!reader.ReadDerivedGraph(graph, 16*1024*1024, temporary, graphStats, error));
+    graph[0].indices[0] = 0;
+    QVERIFY(session.Open(segmentedBin, format, error));
+    QVERIFY2(session.LoadSignals({}, error, {500,500}, {}, graph), qPrintable(error));
+    QVERIFY(std::abs(session.Relations()[1].samples.first().y() - 10.1) < 1e-9);
+    graph[0].leftTransform.offset = 20;
+    QVERIFY2(session.LoadSignals({}, error, {500,500}, {}, graph), qPrintable(error));
+    QVERIFY(std::abs(session.Relations()[1].samples.first().y() - 20.1) < 1e-9); // cache key includes coefficients
+
 }
 
 void CoreTests::mixedWindowQueriesAndAlignment() {
@@ -878,6 +914,28 @@ void CoreTests::mixedWindowQueriesAndAlignment() {
     }
     QCOMPARE(actualMin, expectedMin); QCOMPARE(actualMax, expectedMax);
     QVERIFY(aligned.retainedPoints * sizeof(QPointF) < quint64(128 * 1024));
+    QVector<pat::MixedAlignment> expression{
+        {{0,1}, 0, false, false, {}, {}},
+        {{-1,1}, 0, false, false, {}, {}}
+    };
+    QVector<pat::Series> computed;
+    pat::MixedReadResult expressionStats;
+    QVERIFY2(reader.ReadDerivedGraph(expression, 4*1024*1024, computed, expressionStats, error), qPrintable(error));
+    QVERIFY(expressionStats.reduced);
+    expectedMin = 1e9; expectedMax = -1e9;
+    for (int i = 0; i < 100000; ++i) {
+        const double v = (i % 200 - 100) - 2 * (i & 255);
+        expectedMin = std::min(expectedMin, v); expectedMax = std::max(expectedMax, v);
+    }
+    actualMin = 1e9; actualMax = -1e9;
+    for (const auto& point : computed[1].samples) {
+        const int i = qRound(point.x() / 10);
+        QCOMPARE(point.y(), double((i % 200 - 100) - 2 * (i & 255)));
+        actualMin = std::min(actualMin, point.y()); actualMax = std::max(actualMax, point.y());
+    }
+    QCOMPARE(actualMin, expectedMin); QCOMPARE(actualMax, expectedMax);
+    QVERIFY2(reader.ReadDerivedGraph(expression, 4*1024*1024, computed, expressionStats, error, {10000,10100}), qPrintable(error));
+    QCOMPARE(computed[1].samples.size(), 11);
     QVERIFY2(reader.ReadAlignedSignals({0, 1}, 128 * 1024, aligned, error, {10000, 10100}, {}, 1), qPrintable(error));
     QCOMPARE(aligned.relation.samples.size(), 11);
     QVERIFY(!aligned.reduced);
@@ -988,6 +1046,24 @@ void CoreTests::displayTransformAndDifferenceSeries() {
         (QVector<QPointF>{{0,-9},{.001,-9},{.001,-8},{.002,-8},{.002,-17},{.003,-17},{.003,-16},{.004,-16},{.004,-25}}));
     QCOMPARE(processing.DerivedSeries()[1].samples.last(), QPointF(.004,35));
     QCOMPARE(source[0].samples, original);
+
+    // Affine operands and chained temporary signals use event samples, not step corners.
+    QVERIFY(processing.AddDerived(-1, 0, pat::SeriesOperation::Sum, error, false, true, {2, 10}));
+    processing.RebuildDerived(source);
+    QCOMPARE(processing.DerivedSeries()[2].samples.last(), QPointF(.004, -35));
+    QCOMPARE(processing.DerivedSeries()[2].samples[2], QPointF(.001, -4));
+    processing.RemoveDerivedSignal(-1);
+    QVERIFY(!processing.DerivedDefinitions()[0].visible);
+    QCOMPARE(processing.DerivedDefinitions()[2].leftSignal, -1);
+    processing.RebuildDerived(source);
+    QCOMPARE(processing.DerivedSeries()[2].samples.last(), QPointF(.004, -35));
+    QVERIFY(!processing.AddDifference(-99, 0, error));
+    QVERIFY(!processing.AddDerived(0, 1, pat::SeriesOperation::Sum, error, false, false, {qInf(), 0}));
+    processing.ClearDerivedSamples();
+    processing.AppendLive(1, {5, 30, 0});
+    QCOMPARE(processing.DerivedSeries()[2].samples.last(), QPointF(1, -35));
+    processing.ClearDerivedSignals();
+    QVERIFY(processing.DerivedDefinitions().isEmpty());
 }
 
 void CoreTests::trajectoryPairsByRecordOrSampleIndex() {
