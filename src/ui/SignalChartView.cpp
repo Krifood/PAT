@@ -120,6 +120,7 @@ private:
 }  // namespace
 
 SignalChartView::SignalChartView(QWidget* parent) : QChartView(parent) {
+    setFrameShape(QFrame::NoFrame);
     closeButton_ = new QToolButton(viewport());
     closeButton_->setObjectName("closeSignalPlot");
     closeButton_->setText(QStringLiteral("×"));
@@ -163,6 +164,7 @@ SignalChartView::SignalChartView(QWidget* parent) : QChartView(parent) {
 
 void SignalChartView::SetTheme(const AppTheme& theme) {
     theme_ = theme;
+    SetViewIndex(viewIndex_);
     ScheduleGuideReadouts();
     ApplyPlotGridStyle(chart(), denseGrid_, theme_);
     setBackgroundBrush(theme_.canvasBackground);
@@ -171,6 +173,15 @@ void SignalChartView::SetTheme(const AppTheme& theme) {
     for (auto* label : valueLabels_)
         if (auto* readout = dynamic_cast<CursorValueLabel*>(label)) readout->SetTheme(theme_);
     if (auto* readout = dynamic_cast<CursorValueLabel*>(extremaLabel_)) readout->SetTheme(theme_);
+}
+
+void SignalChartView::SetViewIndex(int index) {
+    viewIndex_ = index;
+    if (!chart()) return;
+    const bool even = index % 2 == 0;
+    chart()->setBackgroundBrush(even ? theme_.chartBackgroundEven : theme_.chartBackgroundOdd);
+    chart()->setBackgroundPen(QPen(Qt::NoPen));
+    chart()->setPlotAreaBackgroundBrush(even ? theme_.plotBackgroundEven : theme_.plotBackgroundOdd);
 }
 
 void SignalChartView::Configure(const QString& title,
@@ -208,13 +219,8 @@ void SignalChartView::Configure(const QString& title,
     auto* chart = new QChart();
     chart->setCacheMode(QGraphicsItem::NoCache);
     chart->setTitle(QString());
-    chart->setBackgroundBrush(viewIndex % 2 == 0 ? theme_.chartBackgroundEven
-                                                  : theme_.chartBackgroundOdd);
-    chart->setBackgroundPen(QPen(viewIndex % 2 == 0 ? theme_.chartBorderEven
-                                                     : theme_.chartBorderOdd, 1.5));
+    chart->setBackgroundRoundness(0.0);
     chart->setPlotAreaBackgroundVisible(true);
-    chart->setPlotAreaBackgroundBrush(viewIndex % 2 == 0 ? theme_.plotBackgroundEven
-                                                          : theme_.plotBackgroundOdd);
     chart->setTitleBrush(QBrush(theme_.axisText));
     auto* legend = chart->legend();
     legend->hide();
@@ -223,7 +229,7 @@ void SignalChartView::Configure(const QString& title,
         titleFont.setPointSize(std::max(9, titleFont.pointSize() - 1));
         chart->setTitleFont(titleFont);
     }
-    chart->setMargins(QMargins(4, 0, 4, 2));
+    chart->setMargins(QMargins(4, 0, 4, 0));
 
     series_.clear();
     segmentSeries_.clear();
@@ -273,6 +279,7 @@ void SignalChartView::Configure(const QString& title,
     }
 
     setChart(chart);
+    SetViewIndex(viewIndex);
     ApplyPlotGridStyle(chart, denseGrid_, theme_);
     connect(chart, &QGraphicsWidget::geometryChanged, this, &SignalChartView::SchedulePlotLayout);
     connect(chart, &QChart::plotAreaChanged, this, [this](const QRectF&) {
@@ -403,8 +410,11 @@ void SignalChartView::SetSeriesSamples(const QVector<QVector<QPointF>>& seriesSa
         }
     }
     if (emptyMessage_) {
-        emptyMessage_->setVisible(!hasFinite && std::any_of(seriesIndices_.begin(), seriesIndices_.end(),
-            [](int index) { return index < 0; }));
+        const bool derived = std::any_of(seriesIndices_.begin(), seriesIndices_.end(),
+            [](int index) { return index < 0; });
+        emptyMessage_->setText(derived ? tr("当前区间无有效差值/和值\n请检查时间重叠或对齐方式")
+                                       : tr("当前时间区间无有效采样"));
+        emptyMessage_->setVisible(!hasFinite);
         UpdateHeaderLayout();
     }
 }
@@ -557,10 +567,6 @@ void SignalChartView::HideCursor() {
     LayoutGuideReadouts();
     mousePositionLabel_->hide();
     viewport()->update();
-}
-
-void SignalChartView::SetViewIndex(int index) {
-    viewIndex_ = index;
 }
 
 void SignalChartView::SetXAxisVisible(bool visible) {
@@ -766,6 +772,7 @@ void SignalChartView::mousePressEvent(QMouseEvent* event) {
     }
     if (IsHeaderDragZone(viewPos)) {
         reorderArmed_ = true;
+        reorderGrip_ = chartPos.x() >= plot.left() && chartPos.x() < plot.left() + 24.0;
         reorderStartPos_ = viewPos;
         return;
     }
@@ -914,9 +921,10 @@ void SignalChartView::UpdateAlignedPlotArea() {
     // Explicit common plot coordinates avoid Qt's per-chart label/endpoint layout drift.
     const qreal left = std::min(plotLeftMargin_, chart()->size().width() * .45);
     auto* axis = chart()->axes(Qt::Horizontal).value(0);
-    const qreal bottom = axis && axis->isVisible() ? 34.0 : 12.0;
-    const QRectF target(left, 28.0, std::max(1.0, chart()->size().width() - left - 28.0),
-                        std::max(1.0, chart()->size().height() - 28.0 - bottom));
+    const qreal bottom = axis && axis->isVisible() ? 34.0 : 10.0;
+    constexpr qreal top = 8.0;
+    const QRectF target(left, top, std::max(1.0, chart()->size().width() - left - 28.0),
+                        std::max(1.0, chart()->size().height() - top - bottom));
     // A fixed plot rectangle can leave Qt's background and axis layout cached at
     // the old size even while the series domain has already changed. Reset the
     // layout first, then commit the shared rectangle for every chart component.
@@ -1244,12 +1252,16 @@ void SignalChartView::SetDenseGrid(bool enabled) {
 void SignalChartView::contextMenuEvent(QContextMenuEvent* event) {
     HideGuideTooltip();
     QMenu menu(this);
-    auto* declutter = menu.addAction(tr("防拥（隐藏辅助线交点数据）"));
+    auto* exportSamples = menu.addAction(tr("导出子图原始采样 CSV…"), this, [this] {
+        emit ExportSamplesRequested(seriesIndices_);
+    });
+    exportSamples->setEnabled(!seriesIndices_.isEmpty());
+    auto* declutter = menu.addAction(tr("防拥"));
     declutter->setObjectName("hideGuideReadouts");
     declutter->setCheckable(true);
     declutter->setChecked(guideReadoutsHidden_);
     connect(declutter, &QAction::toggled, this, &SignalChartView::SetGuideReadoutsHidden);
-    auto* dense = menu.addAction(tr("密集纵轴刻度"));
+    auto* dense = menu.addAction(tr("密集纵轴"));
     dense->setObjectName("densePlotGrid");
     dense->setCheckable(true); dense->setChecked(denseGrid_);
     connect(dense, &QAction::toggled, this, &SignalChartView::SetDenseGrid);
@@ -1284,10 +1296,10 @@ void SignalChartView::contextMenuEvent(QContextMenuEvent* event) {
     menu.addAction(tr("添加纵向辅助线"), this, [this, value]() {
         AddGuide(GuideOrientation::Vertical, value.x());
     });
-    menu.addAction(tr("输入横向辅助线位置…"), this, [this, value] { InputGuidePosition(GuideOrientation::Horizontal, value.y()); });
-    menu.addAction(tr("输入垂向辅助线位置…"), this, [this, value] { InputGuidePosition(GuideOrientation::Vertical, value.x()); });
+    menu.addAction(tr("横向辅助线位置…"), this, [this, value] { InputGuidePosition(GuideOrientation::Horizontal, value.y()); });
+    menu.addAction(tr("垂向辅助线位置…"), this, [this, value] { InputGuidePosition(GuideOrientation::Vertical, value.x()); });
     if (!guides_.isEmpty()) {
-        menu.addAction(tr("清除辅助线"), this, [this]() { SetGuideLines({}); emit GuidesEdited(); });
+        menu.addAction(tr("清空辅助线"), this, [this]() { SetGuideLines({}); emit GuidesEdited(); });
     }
     menu.addSeparator();
     auto* resetAction = menu.addAction(tr("还原横轴"));
@@ -1378,11 +1390,13 @@ void SignalChartView::dropEvent(QDropEvent* event) {
         QDataStream stream(&payload, QIODevice::ReadOnly);
         int fromIndex = -1;
         stream >> fromIndex;
+        bool reorder = false;
+        if (!stream.atEnd()) stream >> reorder;
         if (fromIndex < 0 || fromIndex == viewIndex_) {
             event->ignore();
             return;
         }
-        if (event->modifiers() & Qt::ShiftModifier) {
+        if (reorder || (event->modifiers() & Qt::ShiftModifier)) {
             emit ReorderRequested(fromIndex, viewIndex_);
         } else {
             emit ChartMergeRequested(fromIndex, viewIndex_);
@@ -1547,7 +1561,7 @@ void SignalChartView::UpdateHeaderLayout() {
         if (!axis->Annotation().isEmpty()) descText += QStringLiteral("  ") + axis->Annotation();
     }
     headerDesc_->setToolTip(descText);
-    headerTitle_->setToolTip(tr("拖动到另一图合并全部信号；按住 Shift 拖动排序\n%1").arg(titleText));
+    headerTitle_->setToolTip(tr("拖动 ⠿ 调整顺序，拖动标题合并信号\n%1").arg(titleText));
     const qreal contentLeft = plotArea.left() + padding;
     const qreal contentRight = plotArea.right() - padding - closeButton_->width() - 6;
     qreal titleRight = contentRight;
@@ -1568,7 +1582,7 @@ void SignalChartView::UpdateHeaderLayout() {
 
     const qreal titleWidth = std::max(0.0, titleRight - contentLeft);
     const QString elidedTitle = titleMetrics.elidedText(
-        titleText, Qt::ElideRight, static_cast<int>(titleWidth));
+        QStringLiteral("⠿ ") + titleText, Qt::ElideRight, static_cast<int>(titleWidth));
     headerTitle_->setText(elidedTitle);
     headerTitle_->setPos(contentLeft, y);
 
@@ -1646,7 +1660,7 @@ void SignalChartView::StartReorderDrag() {
     auto* mime = new QMimeData();
     QByteArray payload;
     QDataStream stream(&payload, QIODevice::WriteOnly);
-    stream << viewIndex_;
+    stream << viewIndex_ << reorderGrip_;
     mime->setData(CHART_REORDER_MIME, payload);
     drag->setMimeData(mime);
     drag->exec(Qt::MoveAction);

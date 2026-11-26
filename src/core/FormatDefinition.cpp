@@ -12,16 +12,6 @@
 #include <utility>
 
 namespace pat {
-namespace {
-
-int TypeSize(const QString& type) {
-    const auto t = type.toLower();
-    if (t == "int8" || t == "uint8") return 1;
-    if (t == "int16" || t == "uint16") return 2;
-    if (t == "int32" || t == "uint32" || t == "float32") return 4;
-    if (t == "int64" || t == "uint64" || t == "float64") return 8;
-    return 0;
-}
 
 bool NormalizeTimeUnit(const QString& raw, QString& outUnit, double& outFactor) {
     const QString u = raw.trimmed().toLower();
@@ -46,6 +36,17 @@ bool NormalizeTimeUnit(const QString& raw, QString& outUnit, double& outFactor) 
         return true;
     }
     return false;
+}
+
+namespace {
+
+int TypeSize(const QString& type) {
+    const auto t = type.toLower();
+    if (t == "int8" || t == "uint8") return 1;
+    if (t == "int16" || t == "uint16") return 2;
+    if (t == "int32" || t == "uint32" || t == "float32") return 4;
+    if (t == "int64" || t == "uint64" || t == "float64") return 8;
+    return 0;
 }
 
 bool ParseSignal(const QJsonObject& obj,

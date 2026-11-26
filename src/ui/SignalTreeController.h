@@ -4,6 +4,7 @@
 #include "ui/SignalTreeWidget.h"
 
 #include <QVector>
+#include <QSet>
 #include <QtCore/Qt>
 
 class QMimeData;
@@ -13,7 +14,7 @@ class SignalTreeController {
 public:
     explicit SignalTreeController(SignalTreeWidget* tree);
 
-    void Build(const pat::FormatDefinition& format);
+    void Build(const pat::FormatDefinition& format, const QSet<int>& emptySignals = {});
     QVector<int> CollectCheckedSignalIndices() const;
     QVector<int> CollectSelectedSignalIndices() const;
     QVector<int> CollectSignalIndices(const QTreeWidgetItem* item) const;

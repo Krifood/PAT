@@ -55,6 +55,7 @@ public:
     void SetDataSource(const QVector<pat::Series>* series, pat::TrajectoryPairing pairing);
     void SetDisplayTransforms(const QHash<int, pat::DisplayTransform>& transforms);
     void SetTheme(const AppTheme& theme);
+    void SetPlotOrder(int position);
     void SetTimeWindow(double start, double end);
     void SetTimeCursor(double time);
     void ClearTimeCursor();
@@ -71,8 +72,10 @@ public:
 
 signals:
     void ClearAllDisplaysRequested();
+    void ExportSamplesRequested(const QVector<int>& indices);
     void FocusRequested(int plotId);
     void MergeRequested(int sourcePlotId, int targetPlotId);
+    void ReorderRequested(int sourcePlotId, int targetPlotId);
     void RemoveRequested(int plotId);
     void SignalsChanged();
 
@@ -123,12 +126,13 @@ private:
     QString TrackName(const TrackState& track) const;
     int BestSignal(bool longitude, bool latitude, bool altitude) const;
     bool InTimeWindow(double sampleKey, int xSignal) const;
-    bool DecodeDrag(const QMimeData* mime, int& sourceId, TrajectoryDimension& dimension) const;
+    bool DecodeDrag(const QMimeData* mime, int& sourceId, TrajectoryDimension& dimension, bool& reorder) const;
     bool HandleDragEnter(QDragEnterEvent* event);
     bool HandleDragMove(QDragMoveEvent* event);
     bool HandleDrop(QDropEvent* event);
 
     int plotId_ = 0;
+    int plotOrder_ = 0;
     int nextTrackId_ = 0;
     TrajectoryDimension dimension_ = TrajectoryDimension::TwoD;
     pat::FormatDefinition format_;
@@ -200,6 +204,7 @@ public:
 
 signals:
     void ClearAllDisplaysRequested();
+    void ExportSamplesRequested(const QVector<int>& indices);
     void SignalsChanged();
 
 protected:
@@ -207,6 +212,7 @@ protected:
 
 private:
     void RemovePlot(int plotId);
+    void ReorderPlot(int sourcePlotId, int targetPlotId);
     void ClearPlots();
     void UpdateRemoveButtons();
     void CaptureAllPlots();

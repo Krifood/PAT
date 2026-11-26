@@ -6,6 +6,7 @@
 
 #include <QByteArray>
 #include <QString>
+#include <QSet>
 #include <QVector>
 #include <QtGlobal>
 #include <functional>
@@ -62,6 +63,8 @@ struct MixedReadResult {
 
 class IndexedMixedReader {
 public:
+    using SampleSink = std::function<bool(int signal, double time, double value,
+                                          quint32 segment, quint64 timestamp)>;
     static bool SupportsFixedFile(const QString& path, const FormatDefinition& format);
     bool Open(const QString& path, const FormatDefinition& format, QString& errorMessage);
     void Close();
@@ -71,7 +74,8 @@ public:
                      MixedReadResult& outResult,
                      QString& errorMessage,
                      const MixedReadWindow& window = {},
-                     const std::function<bool()>& isCancelled = {}) const;
+                     const std::function<bool()>& isCancelled = {},
+                     const SampleSink& sink = {}) const;
 
     // Exact timestamp join BEFORE reduction; operation: -1 coordinates only,
     // 0 difference, 1 sum. At most three source columns per query.
@@ -88,10 +92,12 @@ public:
     bool ReadDerivedGraph(const QVector<MixedAlignment>& graph, qsizetype budget,
                           QVector<Series>& relations, MixedReadResult& statistics, QString& error,
                           const MixedReadWindow& window = {},
-                          const std::function<bool()>& cancelled = {}) const;
+                          const std::function<bool()>& cancelled = {},
+                          const SampleSink& sink = {}, int targetSignal = 0) const;
     const QString& Path() const { return path_; }
     const QVector<MixedChunkIndex>& Index() const { return index_; }
     quint64 RecordCount() const;
+    QSet<int> SignalsWithoutRecords() const;
     double MaxX() const { return maxX_; }
 
 private:

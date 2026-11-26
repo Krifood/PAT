@@ -48,6 +48,7 @@
 #include <QSplitter>
 #include <QSplitterHandle>
 #include <QTabWidget>
+#include <QTabBar>
 #include <QTemporaryDir>
 #include <QTextBrowser>
 #include <QTimer>
@@ -108,6 +109,7 @@ private slots:
     void vmcScanReportsErrorsAndTailWarnings_data();
     void vmcScanReportsErrorsAndTailWarnings();
     void openFormatMenuLoadsFile();
+    void plotCsvExportReportsSuccessAfterSaving();
     void liveChartsAppearBeforeFirstFrame();
     void mixedSignalLabelsUseGroupContext();
     void mergedCursorLabelsAvoidCollisionsAndKeepLegendCompact_data();
@@ -146,7 +148,7 @@ void UiTests::middlePanAndDenseGrid() {
     source[0].samples = {{0, 0}, {10, 10}};
     SignalChartView view;
     view.Configure("pan", {}, "s", false, {Qt::cyan}, {0}, {source[0].samples}, &source, 0, 10, 0, 10, 0);
-    view.resize(800, 400); view.show(); QTest::qWait(30);
+    view.resize(800, 360); view.show(); QTest::qWait(30);
     view.SetGuideLines({{GuideOrientation::Horizontal, 5}});
     view.SetDenseGrid(true);
     for (auto* axis : view.chart()->axes()) QCOMPARE(qobject_cast<QValueAxis*>(axis)->minorTickCount(), 0);
@@ -527,7 +529,7 @@ void UiTests::mixedSignalLabelsUseGroupContext() {
     QGraphicsSimpleTextItem* titleItem = nullptr;
     for (auto* item : view.chart()->scene()->items()) {
         auto* label = dynamic_cast<QGraphicsSimpleTextItem*>(item);
-        if (label && label->text() == expectedTitle) {
+        if (label && label->text() == QStringLiteral("⠿ ") + expectedTitle) {
             titleItem = label;
             break;
         }
@@ -1087,6 +1089,16 @@ void UiTests::chartZoomAlignmentFocusAndSharedGuides() {
     area.SetStatistics(stats); area.RefreshCharts(); area.show(); QTest::qWait(50);
     const auto charts = area.findChildren<SignalChartView*>();
     QCOMPARE(charts.size(), 3);
+    auto inScreenOrder = charts;
+    std::sort(inScreenOrder.begin(), inScreenOrder.end(), [](const auto* a, const auto* b) {
+        return a->y() < b->y();
+    });
+    const auto* upper = inScreenOrder[0];
+    const auto* lower = inScreenOrder[1];
+    QCOMPARE(lower->y(), upper->y() + upper->height());
+    const qreal gap = upper->height() - upper->chart()->plotArea().bottom()
+        + lower->chart()->plotArea().top();
+    QVERIFY(gap <= 19.0);
     for (auto* chart : charts) {
         QVERIFY(qAbs(chart->chart()->plotArea().left() - charts[0]->chart()->plotArea().left()) < 1);
         QVERIFY(qAbs(chart->chart()->plotArea().right() - charts[0]->chart()->plotArea().right()) < 1);
@@ -1800,6 +1812,50 @@ void UiTests::informationMenuShowsVersionAndBundledChangelog() {
     QVERIFY(changelog->toPlainText().contains(QStringLiteral("2026-09-21")));
 }
 
+void UiTests::plotCsvExportReportsSuccessAfterSaving() {
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString outputPath = directory.filePath("subplot.csv");
+    const QString root = QString::fromUtf8(PAT_SOURCE_DIR);
+    MainWindow window;
+    QString error;
+    QVERIFY2(window.formatDocument_.LoadFromFile(root + "/samples/cp01_b3_navigation.json", error),
+             qPrintable(error));
+    QVERIFY2(window.dataSession_.Load(root + "/samples/cp01_b3_synthetic.hex",
+                                     window.formatDocument_.Format(), error), qPrintable(error));
+    window.show();
+
+    QTimer poll;
+    connect(&poll, &QTimer::timeout, &window, [&] {
+        if (auto* scope = qobject_cast<QInputDialog*>(QApplication::activeModalWidget())) {
+            scope->setTextValue(QStringLiteral("全部可用数据"));
+            scope->accept();
+        } else if (auto* save = qobject_cast<QFileDialog*>(QApplication::activeModalWidget())) {
+            auto* edit = save->findChild<QLineEdit*>(QStringLiteral("fileNameEdit"));
+            if (!edit) return;
+            edit->setText(outputPath);
+            QMetaObject::invokeMethod(save, "accept", Qt::DirectConnection);
+        }
+    });
+    QTimer timeout;
+    timeout.setSingleShot(true);
+    bool timedOut = false;
+    connect(&timeout, &QTimer::timeout, &window, [&] {
+        timedOut = true;
+        if (auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget())) dialog->reject();
+    });
+    poll.start(20);
+    timeout.start(5000);
+    window.ExportPlotSamples({0});
+    QVERIFY(!timedOut);
+    QFile output(outputPath);
+    QVERIFY(output.open(QIODevice::ReadOnly));
+    QVERIFY(output.readLine().contains("time_sample"));
+    QVERIFY(!output.readLine().isEmpty());
+    QVERIFY2(window.statusLabel_->text().startsWith(QStringLiteral("已导出 ")),
+             qPrintable(window.statusLabel_->text()));
+}
+
 void UiTests::openFormatMenuLoadsFile() {
     MainWindow window;
     window.show();
@@ -2137,16 +2193,18 @@ void UiTests::guideShowsAllCrossingsAndKeepsCursor() {
 void UiTests::timeRangeControlSupportsHandlesAndPanning() {
     TimeRangeControl control;
     control.resize(800, 90);
-    QVERIFY(!control.isEnabled());
+    auto* start = control.findChild<QDoubleSpinBox*>("timeRangeStart");
+    auto* end = control.findChild<QDoubleSpinBox*>("timeRangeEnd");
+    QVERIFY(start && end && !start->isEnabled() && !end->isEnabled());
     control.SetExtent(100.0, QStringLiteral("s"), true);
     control.SetSelection(0.0, 100.0);
     control.show();
     QTest::qWait(30);
     auto* bar = control.findChild<QWidget*>("timeRangeBar");
-    auto* start = control.findChild<QDoubleSpinBox*>("timeRangeStart");
-    auto* end = control.findChild<QDoubleSpinBox*>("timeRangeEnd");
     auto* reset = control.findChild<QPushButton*>("timeRangeReset");
     QVERIFY(bar && start && end && reset);
+    QVERIFY(start->isEnabled() && end->isEnabled());
+    QVERIFY(start->width() <= 140 && end->width() <= 140);
     QCOMPARE(bar->height(), 38);
     QVERIFY(bar->accessibleDescription().contains("100%"));
     for (AppThemeId themeId : AvailableThemeIds()) {
@@ -2203,7 +2261,32 @@ void UiTests::timeRangeControlSupportsHandlesAndPanning() {
     QVERIFY(std::abs(start->value() - 100) < .5);
     QCOMPARE(end->value(), 150.0);
     control.SetExtent(100, QStringLiteral("s"), false);
-    QVERIFY(!control.isEnabled());
+    QVERIFY(!bar->isEnabled() && !start->isEnabled() && !end->isEnabled());
+
+    MainWindow window;
+    window.show();
+    auto* switcher = window.findChild<QTabBar*>("dataViewSwitcher");
+    auto* fullRange = window.findChild<QPushButton*>("timeRangeReset");
+    QVERIFY(switcher && fullRange);
+    QTRY_VERIFY(switcher->isVisible());
+    QVERIFY(!fullRange->isEnabled());
+    QVERIFY(switcher->isEnabled());
+    QVERIFY(window.dataViewTabs_->tabBar()->isHidden());
+    auto* rangeBar = window.findChild<QWidget*>("timeRangeBar");
+    QVERIFY(rangeBar);
+    for (int width : {1280, 1520}) {
+        window.resize(width, 800);
+        QCoreApplication::processEvents();
+        QCOMPARE(switcher->mapToGlobal(QPoint(0, 0)).x(),
+                 rangeBar->mapToGlobal(QPoint(10, 0)).x());
+        QCOMPARE(fullRange->mapToGlobal(QPoint(fullRange->width(), 0)).x(),
+                 rangeBar->mapToGlobal(QPoint(rangeBar->width() - 10, 0)).x());
+        QVERIFY(switcher->mapToGlobal(switcher->rect().topRight()).x() < fullRange->mapToGlobal(QPoint()).x());
+    }
+    QTest::mouseClick(switcher, Qt::LeftButton, Qt::NoModifier, switcher->tabRect(1).center());
+    QCOMPARE(window.dataViewTabs_->currentIndex(), 1);
+    window.dataViewTabs_->setCurrentIndex(0);
+    QCOMPARE(switcher->currentIndex(), 0);
 }
 
 void UiTests::timeHoverLinksSpatialCursors() {
@@ -2527,6 +2610,43 @@ void UiTests::chartHeaderDropMergesUnlessShift() {
     }
     QCOMPARE(merged.size(), 1);
     QCOMPARE(reordered.size(), 1);
+
+    QByteArray gripPayload;
+    QDataStream gripStream(&gripPayload, QIODevice::WriteOnly);
+    gripStream << 1 << true;
+    mime.setData(SignalChartView::CHART_REORDER_MIME, gripPayload);
+    const QPoint pos(100, 8);
+    QDragEnterEvent enter(pos, Qt::MoveAction, &mime, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(view.viewport(), &enter);
+    QDropEvent drop(pos, Qt::MoveAction, &mime, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(view.viewport(), &drop);
+    QVERIFY(drop.isAccepted());
+    QCOMPARE(merged.size(), 1);
+    QCOMPARE(reordered.size(), 2);
+
+    ChartArea area;
+    QVector<pat::Series> pair{source[0], source[0]};
+    const QVector<DisplayGroup> groups{{{0}, "first", {}, false}, {{1}, "second", {}, false}};
+    area.SetSeries(&pair);
+    pat::SeriesStatistics statistics;
+    statistics.maxX = 1;
+    area.SetStatistics(statistics);
+    area.SetDisplayGroups(groups);
+    area.RefreshCharts();
+    auto* splitter = area.findChild<QSplitter*>();
+    QVERIFY(splitter);
+    auto* first = qobject_cast<SignalChartView*>(splitter->widget(0));
+    auto* second = qobject_cast<SignalChartView*>(splitter->widget(1));
+    QVERIFY(first && second);
+    const auto firstColor = first->chart()->plotAreaBackgroundBrush().color();
+    emit first->ReorderRequested(0, 1);
+    QCOMPARE(splitter->widget(0), second);
+    QCOMPARE(splitter->widget(1), first);
+    QCOMPARE(second->chart()->plotAreaBackgroundBrush().color(), firstColor);
+    QVERIFY(first->chart()->plotAreaBackgroundBrush().color() != firstColor);
+    area.SetDisplayGroups(groups);
+    area.RefreshCharts();
+    QCOMPARE(qobject_cast<SignalChartView*>(splitter->widget(0))->SeriesIndices(), QVector<int>{1});
 }
 
 QTEST_MAIN(UiTests)

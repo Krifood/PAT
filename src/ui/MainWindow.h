@@ -50,6 +50,7 @@ private slots:
     void OpenDataFile();
     void ImportVmcLog();
     void ExportRawFrames();
+    void ExportPlotSamples(const QVector<int>& indices);
     void PreviewFrame();
     void NewFormatFile();
     void NewSerialFormatFile();

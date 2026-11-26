@@ -10,6 +10,7 @@
 #include "ui/TrajectoryView.h"
 #include "ui/TimeRangeControl.h"
 #include "core/FrameExporter.h"
+#include "core/PlotCsvExporter.h"
 #include "core/InputReader.h"
 #include "core/RecordDecoder.h"
 #include "core/SerialFrameAssembler.h"
@@ -42,11 +43,13 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSettings>
+#include <QSaveFile>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QStatusBar>
 #include <QTableWidget>
 #include <QTabWidget>
+#include <QTabBar>
 #include <QHBoxLayout>
 #include <QSplitter>
 #include <QSplitterHandle>
@@ -375,7 +378,12 @@ void MainWindow::SetupUi() {
     fileHeader->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     rightLayout->addWidget(fileHeader);
 #ifdef PAT_ENABLE_QT_CHARTS
-    timeRangeControl_ = new TimeRangeControl(rightPane);
+    auto* viewSwitcher = new QTabBar(rightPane);
+    viewSwitcher->setObjectName(QStringLiteral("dataViewSwitcher"));
+    viewSwitcher->setAccessibleName(tr("数据视图"));
+    viewSwitcher->setExpanding(false);
+    viewSwitcher->setDrawBase(false);
+    timeRangeControl_ = new TimeRangeControl(rightPane, viewSwitcher);
     rightLayout->addWidget(timeRangeControl_);
     dataViewTabs_ = new QTabWidget(rightPane);
     dataViewTabs_->setObjectName(QStringLiteral("dataViewTabs"));
@@ -400,10 +408,12 @@ void MainWindow::SetupUi() {
     connect(chartArea_, &ChartArea::MergeRequested, this, &MainWindow::HandleMergeRequested);
     connect(chartArea_, &ChartArea::ReorderRequested, this, &MainWindow::HandleReorderRequested);
     connect(chartArea_, &ChartArea::HideSignalsRequested, this, &MainWindow::HandleHideSignalsRequested);
+    connect(chartArea_, &ChartArea::ExportSamplesRequested, this, &MainWindow::ExportPlotSamples, Qt::QueuedConnection);
     connect(chartArea_, &ChartArea::ClearAllDisplaysRequested, this, &MainWindow::ClearDisplayedSignals, Qt::QueuedConnection);
     connect(chartArea_, &ChartArea::SplitRequested, this, &MainWindow::HandleSplitRequested);
     connect(chartArea_, &ChartArea::TransformRequested, this, &MainWindow::ShowSignalTransformDialog);
     trajectoryView_ = new TrajectoryView(dataViewTabs_);
+    connect(trajectoryView_, &TrajectoryView::ExportSamplesRequested, this, &MainWindow::ExportPlotSamples, Qt::QueuedConnection);
     connect(trajectoryView_, &TrajectoryView::ClearAllDisplaysRequested, this, &MainWindow::ClearDisplayedSignals, Qt::QueuedConnection);
     connect(timeRangeControl_, &TimeRangeControl::CursorMoved, chartArea_, &ChartArea::HandleCursorMoved);
     connect(timeRangeControl_, &TimeRangeControl::CursorLeft, chartArea_, &ChartArea::HandleCursorLeft);
@@ -414,6 +424,10 @@ void MainWindow::SetupUi() {
     });
     dataViewTabs_->addTab(chartArea_, tr("时序曲线"));
     dataViewTabs_->addTab(trajectoryView_, tr("二维/三维轨迹"));
+    for (int i = 0; i < dataViewTabs_->count(); ++i) viewSwitcher->addTab(dataViewTabs_->tabText(i));
+    dataViewTabs_->tabBar()->hide();
+    connect(viewSwitcher, &QTabBar::currentChanged, dataViewTabs_, &QTabWidget::setCurrentIndex);
+    connect(dataViewTabs_, &QTabWidget::currentChanged, viewSwitcher, &QTabBar::setCurrentIndex);
     connect(dataViewTabs_, &QTabWidget::currentChanged, this, [this](int index) {
         if (!mixedMode_ || liveMode_) return;
         if (index != 1) trajectoryView_->SetDataSource(nullptr, pat::TrajectoryPairing::OfflineTimestamp);
@@ -917,6 +931,160 @@ void MainWindow::ImportVmcLog() {
     }
 }
 
+void MainWindow::ExportPlotSamples(const QVector<int>& indices) {
+    if (indices.isEmpty() || !formatDocument_.HasFormat() || !(liveMode_ ? liveSession_.HasData() : HasOfflineData())) {
+        QMessageBox::information(this, tr("导出子图"), tr("当前子图没有可导出的数据。"));
+        return;
+    }
+    const bool indexed = mixedMode_ && !liveMode_;
+    const auto format = formatDocument_.Format();
+    const auto processing = seriesProcessing_;
+    const auto source = indexed ? QVector<pat::Series>{} : liveMode_ ? liveSession_.SeriesData() : dataSession_.Series();
+    const auto input = indexed ? mixedDataSession_.Path() : dataSession_.Path();
+    const auto templatePath = formatDocument_.Path();
+    const bool live = liveMode_;
+    const auto currentWindow = mixedWindow_;
+    QInputDialog scope(this);
+    scope.setWindowTitle(tr("导出子图"));
+    scope.setLabelText(tr("时间范围"));
+    scope.setComboBoxItems({tr("当前时间区间"), tr("全部可用数据")});
+    if (live) scope.setTextValue(tr("全部可用数据"));
+    if (scope.exec() != QDialog::Accepted) return;
+    const auto window = !live && scope.textValue() == tr("当前时间区间")
+        ? currentWindow : pat::MixedReadWindow{};
+    QFileDialog save(this, tr("导出原始采样"));
+    save.setAcceptMode(QFileDialog::AcceptSave);
+    save.setNameFilter(tr("CSV (*.csv)"));
+    save.setDefaultSuffix(QStringLiteral("csv"));
+    save.selectFile(QStringLiteral("subplot.csv"));
+    if (save.exec() != QDialog::Accepted || save.selectedFiles().isEmpty()) return;
+    const QString output = save.selectedFiles().first();
+    const auto existing = QFileInfo(output).canonicalFilePath();
+    if (!existing.isEmpty() && (existing == QFileInfo(input).canonicalFilePath()
+        || existing == QFileInfo(templatePath).canonicalFilePath())) {
+        QMessageBox::warning(this, tr("导出失败"), tr("请选择与源数据和格式文件不同的路径。"));
+        return;
+    }
+
+    struct Outcome {
+        quint64 rows = 0;
+        QString error;
+        bool cancelled = false;
+    };
+    std::atomic_bool cancelled = false;
+    QFutureWatcher<Outcome> watcher;
+    QProgressDialog progress(tr("正在导出原始采样…"), tr("取消"), 0, 0, this);
+    progress.setWindowModality(Qt::WindowModal);
+    const auto cancelConnection = connect(&progress, &QProgressDialog::canceled, this,
+                                          [&] { cancelled.store(true); });
+    QEventLoop loop;
+    connect(&watcher, &QFutureWatcher<Outcome>::finished, &loop, &QEventLoop::quit);
+    watcher.setFuture(QtConcurrent::run([=, &cancelled]() mutable -> Outcome {
+        QSaveFile file(output);
+        if (!file.open(QIODevice::WriteOnly)) return {0, file.errorString()};
+        QStringList headings, groupKeys, groupNames;
+        QHash<int, int> columns;
+        const auto& definitions = processing.DerivedDefinitions();
+        const auto timeUnit = live || format.HasFraming() ? QStringLiteral("sample")
+            : format.IsIndexedMixed() && !format.timestampScaleKnown ? QStringLiteral("tick")
+            : format.timeAxisUnit;
+        QVector<pat::MixedAlignment> graph;
+        for (const auto& d : definitions) {
+            graph.append({{d.leftSignal, d.rightSignal}, static_cast<int>(d.operation),
+                          d.interpolate, d.holdPrevious, d.leftTransform, d.rightTransform});
+        }
+        QVector<int> raw, derived, ordered;
+        for (int id : indices) {
+            if (columns.contains(id)) continue;
+            QString title, groupKey, groupName;
+            if (id >= 0 && size_t(id) < format.signalFormats.size()) {
+                const auto& field = format.signalFormats[size_t(id)];
+                title = field.QualifiedDisplayName();
+                groupName = field.groupPath;
+                groupKey = QStringLiteral("group:") + groupName;
+                if (format.IsIndexedMixed()) {
+                    for (const auto& stream : format.streamFormats) {
+                        if (id < stream.firstSignalIndex || id >= stream.firstSignalIndex + stream.signalCount) continue;
+                        groupKey = QStringLiteral("stream:%1").arg(stream.streamId);
+                        if (groupName.isEmpty()) groupName = stream.name;
+                        break;
+                    }
+                }
+                raw.append(id);
+            } else if (id < 0 && id >= -definitions.size()) {
+                const auto& d = definitions[pat::SeriesProcessing::DerivedStorageIndex(id)];
+                title = d.title;
+                groupName = tr("临时 #%1").arg(-id);
+                groupKey = QStringLiteral("derived:%1").arg(id);
+                derived.append(id);
+            } else {
+                continue;
+            }
+            columns.insert(id, headings.size());
+            headings.append(title);
+            groupKeys.append(groupKey);
+            groupNames.append(groupName);
+            ordered.append(id);
+        }
+        Outcome result;
+        const auto abort = [&] { return cancelled.load(); };
+        const auto produce = [&](const pat::IndexedMixedReader::SampleSink& append, QString& error) {
+            const auto write = [&](int id, double x, double y, quint32 segment, quint64 tick) {
+                return append(columns.value(id, -1), x, y, segment, tick);
+            };
+            if (indexed) {
+                pat::IndexedMixedReader reader;
+                if (!reader.Open(input, format, error)) return false;
+                pat::MixedReadResult stats;
+                if (!raw.isEmpty() && !reader.ReadSignals(raw, 0, stats, error, window, abort, write))
+                    return false;
+                for (int id : derived) {
+                    QVector<pat::Series> unused;
+                    if (!reader.ReadDerivedGraph(graph, 64 * 1024 * 1024, unused, stats,
+                                                 error, window, abort, write, id)) return false;
+                }
+                return true;
+            }
+            auto calculation = processing;
+            if (!derived.isEmpty()) calculation.RebuildDerived(source, false);
+            for (int id : ordered) {
+                if (id >= source.size()) continue;
+                const auto& series = id >= 0 ? source[id] : calculation.DerivedSeries()[pat::SeriesProcessing::DerivedStorageIndex(id)];
+                for (const auto& point : series.samples) {
+                    if (abort()) return false;
+                    if (point.x() >= window.minX && point.x() <= window.maxX
+                        && !write(id, point.x(), point.y(), 0, 0)) return false;
+                }
+            }
+            return true;
+        };
+        if (!pat::WritePlotCsv(file, headings, timeUnit, indexed && format.IsIndexedMixed(),
+                              produce, result.rows, result.error, abort, groupKeys, groupNames)) {
+            result.cancelled = abort();
+            if (result.error.isEmpty() && !result.cancelled) result.error = tr("无法完成 CSV 导出。");
+            return result;
+        }
+        if (abort()) {
+            result.cancelled = true;
+            return result;
+        }
+        if (!result.rows) return {0, tr("所选范围内没有可导出的采样。")};
+        if (!file.commit()) {
+            result.error = tr("写入 CSV 失败：%1").arg(file.errorString());
+        }
+        return result;
+    }));
+    progress.show();
+    if (!watcher.isFinished()) loop.exec();
+    // QProgressDialog::closeEvent emits canceled, including when the app closes it.
+    disconnect(cancelConnection);
+    progress.hide();
+    const auto result = watcher.result();
+    if (result.cancelled) UpdateStatus(tr("已取消导出"));
+    else if (!result.error.isEmpty()) QMessageBox::warning(this, tr("导出失败"), result.error);
+    else UpdateStatus(tr("已导出 %1 行到 %2").arg(result.rows).arg(output));
+}
+
 void MainWindow::ExportRawFrames() {
 #ifdef PAT_ENABLE_SERIAL
     if (captureRunning_) {
@@ -1351,7 +1519,8 @@ void MainWindow::UpdateStatus(const QString& text) {
 
 void MainWindow::BuildSignalTree() {
     if (!signalTreeController_) return;
-    signalTreeController_->Build(formatDocument_.Format());
+    signalTreeController_->Build(formatDocument_.Format(),
+        mixedMode_ ? mixedDataSession_.SignalsWithoutRecords() : QSet<int>{});
     seriesProcessing_.Reset(formatDocument_.Format());
     UpdateSignalSearchResults(signalSearchEdit_ ? signalSearchEdit_->text() : QString());
     if (trajectoryView_) {

@@ -13,6 +13,10 @@
 #include <cmath>
 #include <functional>
 
+namespace {
+constexpr int kTimeTrackInset = 10;
+}
+
 class TimeRangeBar : public QWidget {
 public:
     explicit TimeRangeBar(QWidget* parent) : QWidget(parent) {
@@ -58,7 +62,7 @@ protected:
             }
         }
         const qreal trackCenter = height() - 8;
-        const QRectF track(10, trackCenter - 4, width() - 20, 8);
+        const QRectF track(Pixel(0), trackCenter - 4, Pixel(1) - Pixel(0), 8);
         p.setPen(Qt::NoPen);
         p.setBrush(palette().color(QPalette::Mid));
         p.drawRoundedRect(track, 4, 4);
@@ -111,9 +115,10 @@ protected:
         drag_ = 0;
     }
 private:
-    qreal Pixel(double fraction) const { return 10 + fraction * std::max(1, width() - 20); }
+    int TrackWidth() const { return std::max(1, width() - 2 * kTimeTrackInset); }
+    qreal Pixel(double fraction) const { return kTimeTrackInset + fraction * TrackWidth(); }
     double Fraction(double x) const {
-        return std::clamp((x - 10) / std::max(1, width() - 20), 0.0, 1.0);
+        return std::clamp((x - kTimeTrackInset) / TrackWidth(), 0.0, 1.0);
     }
     void Move(double x, bool commit) {
         const double value = Fraction(x);
@@ -133,32 +138,36 @@ private:
     double anchor_ = 0, initialStart_ = 0, initialEnd_ = 1;
 };
 
-TimeRangeControl::TimeRangeControl(QWidget* parent) : QWidget(parent) {
+TimeRangeControl::TimeRangeControl(QWidget* parent, QWidget* viewSwitcher) : QWidget(parent) {
     setObjectName(QStringLiteral("timeRangeControl"));
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(2, 1, 2, 1);
     layout->setSpacing(1);
-    auto* row = new QHBoxLayout;
+    auto* toolbar = new QHBoxLayout;
+    toolbar->setContentsMargins(kTimeTrackInset, 0, kTimeTrackInset, 0);
+    toolbar->setSpacing(8);
+    rangeInputs_ = new QWidget(this);
+    auto* row = new QHBoxLayout(rangeInputs_);
+    row->setContentsMargins(0, 0, 0, 0);
     row->setSpacing(4);
-    caption_ = new QLabel(tr("显示区间"), this);
+    caption_ = new QLabel(tr("显示区间"), rangeInputs_);
     row->addWidget(caption_);
-    start_ = new QDoubleSpinBox(this);
-    end_ = new QDoubleSpinBox(this);
+    start_ = new QDoubleSpinBox(rangeInputs_);
+    end_ = new QDoubleSpinBox(rangeInputs_);
     start_->setObjectName(QStringLiteral("timeRangeStart"));
     end_->setObjectName(QStringLiteral("timeRangeEnd"));
     for (auto* spin : {start_, end_}) {
         spin->setDecimals(9);
         spin->setKeyboardTracking(false);
-        spin->setMinimumWidth(115);
-        spin->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        spin->setFixedWidth(132);
     }
     start_->setAccessibleName(tr("区间起点"));
     end_->setAccessibleName(tr("区间终点"));
     row->addWidget(start_);
-    row->addWidget(new QLabel(tr("至"), this));
+    row->addWidget(new QLabel(tr("至"), rangeInputs_));
     row->addWidget(end_);
-    auto* previous = new QPushButton(tr("◀"), this);
-    auto* next = new QPushButton(tr("▶"), this);
+    auto* previous = new QPushButton(tr("◀"), rangeInputs_);
+    auto* next = new QPushButton(tr("▶"), rangeInputs_);
     previous->setObjectName(QStringLiteral("timeRangePrevious"));
     next->setObjectName(QStringLiteral("timeRangeNext"));
     previous->setToolTip(tr("向前移动一个区间"));
@@ -167,13 +176,16 @@ TimeRangeControl::TimeRangeControl(QWidget* parent) : QWidget(parent) {
         button->setMaximumWidth(32);
         row->addWidget(button);
     }
-    auto* reset = new QPushButton(tr("全范围"), this);
+    auto* reset = new QPushButton(tr("全范围"), rangeInputs_);
     reset->setObjectName(QStringLiteral("timeRangeReset"));
     row->addWidget(reset);
-    layout->addLayout(row);
+    if (viewSwitcher) toolbar->addWidget(viewSwitcher);
+    toolbar->addStretch();
+    toolbar->addWidget(rangeInputs_);
+    layout->addLayout(toolbar);
     bar_ = new TimeRangeBar(this);
     bar_->hovered = [this](double fraction) {
-        if (fraction >= 0 && isEnabled()) emit CursorMoved(fraction * maximum_);
+        if (fraction >= 0 && bar_->isEnabled()) emit CursorMoved(fraction * maximum_);
         else emit CursorLeft();
     };
     layout->addWidget(bar_);
@@ -199,7 +211,8 @@ TimeRangeControl::TimeRangeControl(QWidget* parent) : QWidget(parent) {
         if (commit) Commit(start_->value(), end_->value());
     };
     SetTheme(ThemeFor(AppThemeId::IndoorDark));
-    setEnabled(false);
+    rangeInputs_->setEnabled(false);
+    bar_->setEnabled(false);
 }
 
 void TimeRangeControl::SetTheme(const AppTheme& theme) {
@@ -221,8 +234,10 @@ void TimeRangeControl::SetExtent(double maximum, const QString& unit, bool avail
         spin->setSingleStep(std::max(1e-9, maximum_ / 1000.0));
     }
     caption_->setText(tr("显示区间 (%1)").arg(unit));
-    setEnabled(available && maximum_ > 0.0);
-    setToolTip(tr("时序图和二维/三维图共用此区间；轨迹按 X 信号的时间筛选。实时采集时不可用。"));
+    const bool rangeEnabled = available && maximum_ > 0.0;
+    rangeInputs_->setEnabled(rangeEnabled);
+    bar_->setEnabled(rangeEnabled);
+    rangeInputs_->setToolTip(tr("时序图和二维/三维图共用此区间；轨迹按 X 信号的时间筛选。实时采集时不可用。"));
 }
 
 void TimeRangeControl::SetSelection(double start, double end) {
@@ -230,6 +245,8 @@ void TimeRangeControl::SetSelection(double start, double end) {
     const QSignalBlocker blockStart(start_), blockEnd(end_);
     start_->setValue(std::clamp(start, 0.0, maximum_));
     end_->setValue(std::clamp(end, start_->value(), maximum_));
+    start_->setToolTip(start_->text());
+    end_->setToolTip(end_->text());
     bar_->start = maximum_ > 0 ? start_->value() / maximum_ : 0.0;
     bar_->end = maximum_ > 0 ? end_->value() / maximum_ : 1.0;
     bar_->update();

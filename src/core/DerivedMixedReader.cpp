@@ -37,9 +37,11 @@ struct PairCursor {
 
 bool IndexedMixedReader::ReadDerivedGraph(const QVector<MixedAlignment>& graph, qsizetype budget,
     QVector<Series>& relations, MixedReadResult& statistics, QString& error,
-    const MixedReadWindow& window, const std::function<bool()>& cancelled) const {
+    const MixedReadWindow& window, const std::function<bool()>& cancelled,
+    const SampleSink& sink, int targetSignal) const {
     error.clear();
     if (!IsOpen() || graph.isEmpty() || graph.size() > 128 || budget < 65536
+        || (sink && (targetSignal >= 0 || targetSignal < -graph.size()))
         || !std::isfinite(window.minX) || std::isnan(window.maxX) || window.minX < 0 || window.minX > window.maxX) {
         error = QStringLiteral("临时信号计算参数非法或缓存不足"); return false;
     }
@@ -67,6 +69,7 @@ bool IndexedMixedReader::ReadDerivedGraph(const QVector<MixedAlignment>& graph, 
     };
     QVector<Series> output(graph.size());
     for (int target = 0; target < graph.size(); ++target) {
+        if (sink && target != -targetSignal - 1) continue;
         quint64 upperRecords = 0;
         qsizetype cursorBytes = 0;
         int expandedNodes = 0;
@@ -180,6 +183,19 @@ bool IndexedMixedReader::ReadDerivedGraph(const QVector<MixedAlignment>& graph, 
         };
         Next next = build(-target - 1);
         if (!next || !error.isEmpty()) return false;
+        if (sink) {
+            Event event;
+            while (next(event)) {
+                if (event.x > window.maxX) break;
+                if (event.x < window.minX) continue;
+                if (!sink(targetSignal, event.x, event.y, event.segment, event.tick)) {
+                    error = QStringLiteral("写入派生采样失败");
+                    return false;
+                }
+            }
+            if (!error.isEmpty()) return false;
+            continue;
+        }
         // Reserve room for all final curves, including presentation step corners.
         const quint64 capacity = std::max<quint64>(1, quint64(budget / (256 * graph.size())));
         if (std::isfinite(window.maxX) && upperRecords > capacity) {

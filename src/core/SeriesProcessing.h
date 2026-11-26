@@ -45,7 +45,7 @@ public:
     bool AddSum(int leftSignal, int rightSignal, QString& errorMessage);
     void RemoveDerivedSignal(int displayIndex);
     void ClearDerivedSignals();
-    void RebuildDerived(const QVector<Series>& source);
+    void RebuildDerived(const QVector<Series>& source, bool makeDisplaySteps = true);
     void ClearDerivedSamples();
     void SetDerivedSamples(const QVector<Series>& samples);
     void AppendLive(quint64 sampleIndex, const QVector<double>& values,

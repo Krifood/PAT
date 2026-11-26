@@ -71,7 +71,7 @@ ChartArea::ChartArea(QWidget* parent) : QWidget(parent) {
     containerLayout->addWidget(emptyState_, 1);
     splitter_ = new QSplitter(Qt::Vertical, container_);
     splitter_->setChildrenCollapsible(false);
-    splitter_->setHandleWidth(3);
+    splitter_->setHandleWidth(0);
     containerLayout->addWidget(splitter_);
     container_->setLayout(containerLayout);
     scrollArea_->setWidget(container_);
@@ -108,9 +108,7 @@ void ChartArea::ApplyThemeSurface() {
     canvasPalette.setColor(QPalette::Window, theme_.canvasBackground);
     scrollArea_->viewport()->setPalette(canvasPalette);
     container_->setPalette(canvasPalette);
-    splitter_->setStyleSheet(
-        QStringLiteral("QSplitter::handle:vertical { background: %1; }")
-            .arg(theme_.splitter.name(QColor::HexRgb)));
+    splitter_->setStyleSheet(QStringLiteral("QSplitter::handle:vertical { background: transparent; }"));
 }
 
 void ChartArea::SetDerivedSeries(const QVector<pat::Series>* series) {
@@ -123,6 +121,13 @@ void ChartArea::SetDisplayTransforms(const QHash<int, pat::DisplayTransform>& tr
 
 void ChartArea::SetDisplayGroups(const QVector<DisplayGroup>& groups) {
     groups_ = groups;
+    const auto rank = [&](const auto& group) {
+        const auto index = preferredOrder_.indexOf(group.signalIndices);
+        return index < 0 ? preferredOrder_.size() : index;
+    };
+    std::stable_sort(groups_.begin(), groups_.end(), [&](const auto& left, const auto& right) {
+        return rank(left) < rank(right);
+    });
 }
 
 void ChartArea::SetStatistics(const pat::SeriesStatistics& stats) {
@@ -147,6 +152,7 @@ void ChartArea::SetAxisTitle(const QString& title) {
 
 void ChartArea::ResetSessionView() {
     sharedVerticalGuides_.clear();
+    preferredOrder_.clear();
     hasStats_ = false;
     hasCurrentRange_ = false;
     currentMinX_ = 0.0;
@@ -385,9 +391,18 @@ void ChartArea::HandleReorderRequested(int fromIndex, int toIndex) {
     if (fromIndex < 0 || toIndex < 0 || fromIndex >= groups_.size() || toIndex >= groups_.size()) return;
     if (fromIndex == toIndex) return;
 
-    DisplayGroup moved = groups_.takeAt(fromIndex);
-    groups_.insert(toIndex, moved);
-    BuildCharts();
+    if (!splitter_ || charts_.size() != groups_.size()) return;
+    auto* focused = charts_.value(focusedChart_, nullptr);
+    groups_.move(fromIndex, toIndex);
+    charts_.move(fromIndex, toIndex);
+    splitter_->insertWidget(toIndex, charts_[toIndex]);
+    focusedChart_ = focused ? charts_.indexOf(focused) : -1;
+    preferredOrder_.clear();
+    for (int i = 0; i < charts_.size(); ++i) {
+        preferredOrder_.append(groups_[i].signalIndices);
+        charts_[i]->SetViewIndex(i);
+        charts_[i]->SetXAxisVisible(focusedChart_ < 0 ? i == charts_.size() - 1 : i == focusedChart_);
+    }
     emit ReorderRequested(fromIndex, toIndex);
 }
 
@@ -431,6 +446,7 @@ void ChartArea::BuildCharts() {
         view->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
         view->SetTheme(theme_);
         connect(view, &SignalChartView::ClearAllDisplaysRequested, this, &ChartArea::ClearAllDisplaysRequested);
+        connect(view, &SignalChartView::ExportSamplesRequested, this, &ChartArea::ExportSamplesRequested);
         view->Configure(group.title,
                         group.unit,
                         axisTitle_,
@@ -461,7 +477,9 @@ void ChartArea::BuildCharts() {
 
         connect(view, &SignalChartView::CursorMoved, this, &ChartArea::HandleCursorMoved);
         connect(view, &SignalChartView::AxisLayoutChanged, this, &ChartArea::AlignYAxisMargins);
-        connect(view, &SignalChartView::FocusRequested, this, [this, groupIndex] {
+        connect(view, &SignalChartView::FocusRequested, this, [this, view] {
+            const auto groupIndex = charts_.indexOf(view);
+            if (groupIndex < 0) return;
             focusedChart_ = focusedChart_ == groupIndex ? -1 : groupIndex;
             for (int i = 0; i < charts_.size(); ++i) {
                 charts_[i]->setVisible(focusedChart_ < 0 || i == focusedChart_);

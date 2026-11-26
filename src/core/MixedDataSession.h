@@ -28,6 +28,7 @@ public:
     const QString& Path() const { return reader_.Path(); }
     const QString& TimeUnit() const { return timeUnit_; }
     quint64 RecordCount() const { return reader_.RecordCount(); }
+    QSet<int> SignalsWithoutRecords() const { return reader_.SignalsWithoutRecords(); }
     quint64 RetainedPointCount() const { return retainedPointCount_; }
     const QVector<int>& LoadedSignalIndices() const { return loadedSignalIndices_; }
 

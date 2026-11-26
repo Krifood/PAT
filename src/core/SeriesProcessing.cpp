@@ -135,7 +135,7 @@ void SeriesProcessing::InitializeDerivedSeries() {
     }
 }
 
-void SeriesProcessing::RebuildDerived(const QVector<Series>& source) {
+void SeriesProcessing::RebuildDerived(const QVector<Series>& source, bool makeDisplaySteps) {
     InitializeDerivedSeries();
     ClearDerivedSamples();
     for (int definitionIndex = 0; definitionIndex < definitions_.size(); ++definitionIndex) {
@@ -206,7 +206,7 @@ void SeriesProcessing::RebuildDerived(const QVector<Series>& source) {
     }
     // Step corners are presentation-only and never feed downstream arithmetic.
     for (int i = 0; i < definitions_.size(); ++i)
-        if (definitions_[i].holdPrevious) MakeSteps(derivedSeries_[i].samples);
+        if (makeDisplaySteps && definitions_[i].holdPrevious) MakeSteps(derivedSeries_[i].samples);
 }
 
 void SeriesProcessing::MakeSteps(QVector<QPointF>& samples) {

@@ -22,7 +22,7 @@ QStringList SplitGroupPath(const QString& groupPath) {
 
 SignalTreeController::SignalTreeController(SignalTreeWidget* tree) : tree_(tree) {}
 
-void SignalTreeController::Build(const pat::FormatDefinition& format) {
+void SignalTreeController::Build(const pat::FormatDefinition& format, const QSet<int>& emptySignals) {
     if (!tree_) return;
 
     QSignalBlocker blocker(tree_);
@@ -32,6 +32,7 @@ void SignalTreeController::Build(const pat::FormatDefinition& format) {
                             format.HasFraming() ? QObject::tr("采样轴") : QObject::tr("时间比例")});
 
     QMap<QString, QTreeWidgetItem*> groupItems;
+    QSet<QTreeWidgetItem*> populatedGroups;
     auto* root = tree_->invisibleRootItem();
 
     for (int i = 0; i < static_cast<int>(format.signalFormats.size()); ++i) {
@@ -56,21 +57,30 @@ void SignalTreeController::Build(const pat::FormatDefinition& format) {
             }
         }
 
+        const bool empty = emptySignals.contains(i);
+        const QString note = empty ? QObject::tr("源文件无采样") : signal.description;
+        if (!empty)
+            for (auto* item = parent; item && item != root; item = item->parent()) populatedGroups.insert(item);
         QString timeScaleText = format.HasFraming() ? QObject::tr("每成功帧")
                                                     : QString::number(signal.timeScale, 'f', 3);
         if (!format.HasFraming() && !signal.timeUnit.isEmpty()) {
             timeScaleText = QStringLiteral("%1 %2").arg(timeScaleText, signal.timeUnit);
         }
         auto* signalItem = new QTreeWidgetItem(
-            parent, {signal.DisplayName(), signal.description, timeScaleText});
+            parent, {signal.DisplayName(), note, timeScaleText});
         const QString tooltip = signal.DisplayName() + '\n' + signal.groupPath + '\n'
-            + signal.description + '\n' + timeScaleText;
+            + note + '\n' + timeScaleText;
         for (int column = 0; column < 3; ++column) signalItem->setToolTip(column, tooltip);
         signalItem->setFlags(signalItem->flags() | Qt::ItemIsUserCheckable | Qt::ItemIsSelectable |
                              Qt::ItemIsDragEnabled | Qt::ItemIsDropEnabled);
         signalItem->setCheckState(0, Qt::Unchecked);
         signalItem->setData(0, SignalTreeWidget::ITEM_TYPE_ROLE, SignalTreeWidget::ITEM_TYPE_SIGNAL);
         signalItem->setData(0, SignalTreeWidget::SIGNAL_INDEX_ROLE, i);
+    }
+    for (auto* item : groupItems) {
+        if (populatedGroups.contains(item)) continue;
+        item->setText(1, QObject::tr("源文件无采样"));
+        item->setToolTip(1, item->text(1));
     }
 
     tree_->collapseAll();

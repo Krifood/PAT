@@ -19,7 +19,7 @@ AppTheme IndoorDarkTheme() {
         QColor("#aebdc5"), QColor("#2d4b57"), QColor("#386170"),
         QColor("#1a2128"), QColor("#516979"),
         QColor("#19252e"), QColor("#1e2b32"), QColor("#4d6d7e"),
-        QColor("#5c757b"), QColor("#141d24"), QColor("#182127"),
+        QColor("#5c757b"), QColor("#141d24"), QColor("#1b2831"),
         QColor("#d2d2d2"), QColor("#8c8c8c"), QColor("#3c3c3c"),
         QColor(20, 20, 22, 220), QColor(90, 90, 90, 220),
         QColor("#ff3030"), QColor("#ffd700"), QColor("#5a5a5a"),
@@ -40,7 +40,7 @@ AppTheme IndoorLightTheme() {
         QColor("#52646f"), QColor("#c5d6df"), QColor("#b4ccd8"),
         QColor("#e6ecef"), QColor("#9fb3bf"),
         QColor("#ffffff"), QColor("#f5f8fa"), QColor("#8fa7b5"),
-        QColor("#9aacb6"), QColor("#ffffff"), QColor("#f8fafb"),
+        QColor("#9aacb6"), QColor("#ffffff"), QColor("#eef4f8"),
         QColor("#17232b"), QColor("#4d5b63"), QColor("#ced8de"),
         QColor(255, 255, 255, 235), QColor(117, 132, 142, 220),
         QColor("#c1121f"), QColor("#8a3f00"), QColor("#78868e"),
@@ -61,7 +61,7 @@ AppTheme OutdoorHighContrastTheme() {
         QColor("#303030"), QColor("#ffd34f"), QColor("#ffc21a"),
         QColor("#ffffff"), QColor("#303030"),
         QColor("#ffffff"), QColor("#fff8d9"), QColor("#202020"),
-        QColor("#3a3a3a"), QColor("#ffffff"), QColor("#fffdf2"),
+        QColor("#3a3a3a"), QColor("#ffffff"), QColor("#fff6db"),
         QColor("#000000"), QColor("#000000"), QColor("#a0a0a0"),
         QColor(255, 255, 255, 245), QColor(20, 20, 20, 235),
         QColor("#d00000"), QColor("#000000"), QColor("#676767"),
@@ -97,7 +97,8 @@ const AppTheme& ThemeFor(AppThemeId id) {
         t.buttonHover = QColor("#405f4b");
         t.canvasBackground = t.chartBackgroundEven = QColor("#203027");
         t.chartBackgroundOdd = QColor("#23352b");
-        t.plotBackgroundEven = t.plotBackgroundOdd = QColor("#19271f");
+        t.plotBackgroundEven = QColor("#19271f");
+        t.plotBackgroundOdd = QColor("#213329");
         t.chartBorderEven = t.chartBorderOdd = t.splitter = t.border;
         t.axisLine = QColor("#7d9482");
         t.gridLine = QColor("#354a3c");
@@ -151,13 +152,13 @@ AppThemeId ThemeIdFromKey(const QString& key) {
 QString ThemeDisplayName(AppThemeId id) {
     switch (id) {
     case AppThemeId::ForestDark:
-        return QCoreApplication::translate("AppTheme", "柔和深绿");
+        return QCoreApplication::translate("AppTheme", "深绿");
     case AppThemeId::IndoorLight:
-        return QCoreApplication::translate("AppTheme", "室内亮色");
+        return QCoreApplication::translate("AppTheme", "浅蓝");
     case AppThemeId::OutdoorHighContrast:
-        return QCoreApplication::translate("AppTheme", "户外高对比");
+        return QCoreApplication::translate("AppTheme", "高对比度");
     case AppThemeId::IndoorDark:
-        return QCoreApplication::translate("AppTheme", "室内深色");
+        return QCoreApplication::translate("AppTheme", "深色");
     }
     return {};
 }
@@ -209,6 +210,8 @@ QString BuildApplicationStyleSheet(const AppTheme& theme) {
         QTabBar::tab { background: @PANEL@; color: @TEXT@; border: 1px solid @BORDER@;
                        padding: 5px 12px; }
         QTabBar::tab:selected { background: @SELECTION@; }
+        QTabWidget#dataViewTabs::pane { border: 0; }
+        QTabBar#dataViewSwitcher::tab { padding: 3px 9px; }
         QStatusBar { background: @PANEL@; color: @TEXT@; }
         QToolTip { background: @INPUT@; color: @TEXT@; border: 1px solid @BORDER@; }
         QSplitter::handle { background: @SPLITTER@; }

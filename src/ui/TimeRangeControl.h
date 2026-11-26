@@ -11,7 +11,7 @@ class TimeRangeBar;
 class TimeRangeControl : public QWidget {
     Q_OBJECT
 public:
-    explicit TimeRangeControl(QWidget* parent = nullptr);
+    explicit TimeRangeControl(QWidget* parent = nullptr, QWidget* viewSwitcher = nullptr);
     void SetExtent(double maximum, const QString& unit, bool available);
     void SetSelection(double start, double end);
     void SetTheme(const AppTheme& theme);
@@ -27,5 +27,6 @@ private:
     QDoubleSpinBox* start_ = nullptr;
     QDoubleSpinBox* end_ = nullptr;
     QLabel* caption_ = nullptr;
+    QWidget* rangeInputs_ = nullptr;
     TimeRangeBar* bar_ = nullptr;
 };

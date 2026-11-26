@@ -161,9 +161,7 @@ protected:
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing, true);
         painter.fillRect(rect(), theme_.plotBackgroundEven);
-        const QRectF area = rect().adjusted(48, 28, -24, -42);
-        painter.setPen(QPen(theme_.chartBorderEven, 1.5));
-        painter.drawRect(area);
+        const QRectF area = rect().adjusted(48, 20, -24, -34);
 
         bool hasPoints = false;
         double minX = 0.0, maxX = 0.0, minY = 0.0, maxY = 0.0, minZ = 0.0, maxZ = 0.0;
@@ -381,16 +379,16 @@ TrajectoryPlotWidget::TrajectoryPlotWidget(int plotId, TrajectoryDimension dimen
     setMinimumHeight(300);
     setAcceptDrops(true);
     auto* layout = new QVBoxLayout(this);
-    layout->setContentsMargins(3, 3, 3, 3);
-    layout->setSpacing(2);
+    layout->setContentsMargins(3, 0, 3, 0);
+    layout->setSpacing(1);
 
     auto* header = new QHBoxLayout;
     header->setSpacing(12);
-    headerTitle_ = new QLabel(tr("☰  空间子图 %1").arg(plotId_ + 1), this);
+    headerTitle_ = new QLabel(tr("⠿  空间子图 %1").arg(plotId_ + 1), this);
     headerTitle_->setObjectName(QStringLiteral("trajectoryDragHandle_%1").arg(plotId_));
     headerTitle_->setCursor(Qt::OpenHandCursor);
     headerTitle_->installEventFilter(this);
-    headerTitle_->setToolTip(tr("拖动标题合并；双击标题放大本图 / 返回多图"));
+    headerTitle_->setToolTip(tr("拖动 ⠿ 调整顺序，拖动标题合并子图"));
     QFont headerFont = headerTitle_->font();
     headerFont.setBold(true);
     headerTitle_->setFont(headerFont);
@@ -463,7 +461,7 @@ TrajectoryPlotWidget::TrajectoryPlotWidget(int plotId, TrajectoryDimension dimen
     if (dimension_ == TrajectoryDimension::TwoD) {
         auto* chart = new QChart;
         chart->setPlotAreaBackgroundVisible(true);
-        chart->setMargins(QMargins(4, 2, 28, 2));
+        chart->setMargins(QMargins(4, 0, 28, 0));
         xAxis_ = new CompactValueAxis(chart);
         yAxis_ = new CompactValueAxis(chart);
         static_cast<CompactValueAxis*>(xAxis_)->SetStableLabelWidth();
@@ -475,6 +473,7 @@ TrajectoryPlotWidget::TrajectoryPlotWidget(int plotId, TrajectoryDimension dimen
         chart->addAxis(xAxis_, Qt::AlignBottom);
         chart->addAxis(yAxis_, Qt::AlignLeft);
         chartView_ = new QChartView(chart, this);
+        chartView_->setFrameShape(QFrame::NoFrame);
         chartView_->setObjectName(plotId_ == 0 ? QStringLiteral("trajectoryChart")
                                                : QStringLiteral("trajectoryChart_%1").arg(plotId_));
         chartView_->setRenderHint(QPainter::Antialiasing, true);
@@ -626,14 +625,10 @@ void TrajectoryPlotWidget::SetTheme(const AppTheme& theme) {
     theme_ = theme;
     if (pointerReadout_) pointerReadout_->setStyleSheet(BuildReadoutStyleSheet(theme_));
     if (timeReadout_) timeReadout_->setStyleSheet(BuildReadoutStyleSheet(theme_));
-    setStyleSheet(QStringLiteral("QFrame#%1 { background: %2; border: 1px solid %3; }")
-                      .arg(objectName(), theme_.contentBackground.name(), theme_.border.name()));
+    SetPlotOrder(plotOrder_);
     if (chartView_ && chartView_->chart()) {
         chartView_->setBackgroundBrush(theme_.canvasBackground);
         auto* chart = chartView_->chart();
-        chart->setBackgroundBrush(theme_.chartBackgroundEven);
-        chart->setBackgroundPen(QPen(theme_.chartBorderEven, 1.5));
-        chart->setPlotAreaBackgroundBrush(theme_.plotBackgroundEven);
         chart->legend()->setLabelColor(theme_.axisText);
         for (auto* axis : {xAxis_, yAxis_}) {
             if (!axis) continue;
@@ -643,10 +638,30 @@ void TrajectoryPlotWidget::SetTheme(const AppTheme& theme) {
             axis->setGridLineColor(theme_.gridLine);
         }
     }
-    if (canvas3D_) canvas3D_->SetTheme(theme_);
     SetDenseGrid(denseGrid_);
     Ensure2DSeries();
     Render();
+}
+
+void TrajectoryPlotWidget::SetPlotOrder(int position) {
+    plotOrder_ = position;
+    const bool even = position % 2 == 0;
+    const auto panel = even ? theme_.chartBackgroundEven : theme_.chartBackgroundOdd;
+    const auto surface = even ? theme_.plotBackgroundEven : theme_.plotBackgroundOdd;
+    setStyleSheet(QStringLiteral("QFrame#%1 { background: %2; border: 0; }")
+                      .arg(objectName(), panel.name()));
+    if (chartView_ && chartView_->chart()) {
+        auto* chart = chartView_->chart();
+        chart->setBackgroundRoundness(0.0);
+        chart->setBackgroundBrush(panel);
+        chart->setBackgroundPen(QPen(Qt::NoPen));
+        chart->setPlotAreaBackgroundBrush(surface);
+    }
+    if (canvas3D_) {
+        auto canvasTheme = theme_;
+        canvasTheme.plotBackgroundEven = surface;
+        canvas3D_->SetTheme(canvasTheme);
+    }
 }
 
 int TrajectoryPlotWidget::BestSignal(bool longitude, bool latitude, bool altitude) const {
@@ -1176,7 +1191,8 @@ void TrajectoryPlotWidget::Render2D() {
     status_->setText(hasRange
         ? tr("%1 条轨迹；区间点 %2；绘制点 %3")
               .arg(tracks_.size()).arg(historyCount).arg(drawnCount)
-        : tr("当前区间没有有效的 X/Y 配对数据"));
+        : pairing_ == pat::TrajectoryPairing::OfflineTimestamp
+            ? tr("当前区间无同一时刻的 X/Y 采样") : tr("当前区间没有有效的 X/Y 配对数据"));
 }
 
 void TrajectoryPlotWidget::UpdateAxisTitles() {
@@ -1228,7 +1244,8 @@ void TrajectoryPlotWidget::Render3D() {
     status_->setText(historyCount > 0
         ? tr("%1 条三维轨迹；区间点 %2；绘制点 %3；三轴分别归一化")
               .arg(tracks_.size()).arg(historyCount).arg(drawnCount)
-        : tr("当前区间没有有效的 X/Y/Z 配对数据"));
+        : pairing_ == pat::TrajectoryPairing::OfflineTimestamp
+            ? tr("当前区间无同一时刻的 X/Y/Z 采样") : tr("当前区间没有有效的 X/Y/Z 配对数据"));
 }
 
 void TrajectoryPlotWidget::ResetHistory() {
@@ -1266,12 +1283,14 @@ void TrajectoryPlotWidget::SetRemoveEnabled(bool enabled) {
 }
 
 bool TrajectoryPlotWidget::DecodeDrag(const QMimeData* mime, int& sourceId,
-                                      TrajectoryDimension& dimension) const {
+                                      TrajectoryDimension& dimension, bool& reorder) const {
     if (!mime || !mime->hasFormat(kTrajectoryPlotMime)) return false;
     QByteArray payload = mime->data(kTrajectoryPlotMime);
     QDataStream stream(&payload, QIODevice::ReadOnly);
     int dimensionValue = 0;
     stream >> sourceId >> dimensionValue;
+    reorder = false;
+    if (!stream.atEnd()) stream >> reorder;
     dimension = static_cast<TrajectoryDimension>(dimensionValue);
     return stream.status() == QDataStream::Ok;
 }
@@ -1279,8 +1298,9 @@ bool TrajectoryPlotWidget::DecodeDrag(const QMimeData* mime, int& sourceId,
 bool TrajectoryPlotWidget::HandleDragEnter(QDragEnterEvent* event) {
     int sourceId = -1;
     TrajectoryDimension dimension;
-    if (!DecodeDrag(event->mimeData(), sourceId, dimension) || sourceId == plotId_) return false;
-    if (dimension != dimension_) {
+    bool reorder = false;
+    if (!DecodeDrag(event->mimeData(), sourceId, dimension, reorder) || sourceId == plotId_) return false;
+    if (!reorder && dimension != dimension_) {
         status_->setText(tr("二维与三维子图使用不同坐标系，不能合并"));
         event->ignore();
         return true;
@@ -1293,8 +1313,9 @@ bool TrajectoryPlotWidget::HandleDragEnter(QDragEnterEvent* event) {
 bool TrajectoryPlotWidget::HandleDragMove(QDragMoveEvent* event) {
     int sourceId = -1;
     TrajectoryDimension dimension;
-    if (!DecodeDrag(event->mimeData(), sourceId, dimension) || sourceId == plotId_
-        || dimension != dimension_) return false;
+    bool reorder = false;
+    if (!DecodeDrag(event->mimeData(), sourceId, dimension, reorder) || sourceId == plotId_
+        || (!reorder && dimension != dimension_)) return false;
     event->setDropAction(Qt::MoveAction);
     event->accept();
     return true;
@@ -1303,9 +1324,11 @@ bool TrajectoryPlotWidget::HandleDragMove(QDragMoveEvent* event) {
 bool TrajectoryPlotWidget::HandleDrop(QDropEvent* event) {
     int sourceId = -1;
     TrajectoryDimension dimension;
-    if (!DecodeDrag(event->mimeData(), sourceId, dimension) || sourceId == plotId_
-        || dimension != dimension_) return false;
-    emit MergeRequested(sourceId, plotId_);
+    bool reorder = false;
+    if (!DecodeDrag(event->mimeData(), sourceId, dimension, reorder) || sourceId == plotId_
+        || (!reorder && dimension != dimension_)) return false;
+    if (reorder) emit ReorderRequested(sourceId, plotId_);
+    else emit MergeRequested(sourceId, plotId_);
     event->setDropAction(Qt::MoveAction);
     event->accept();
     return true;
@@ -1479,6 +1502,10 @@ bool TrajectoryPlotWidget::eventFilter(QObject* watched, QEvent* event) {
         auto* context = static_cast<QContextMenuEvent*>(event);
         auto* menu = new QMenu(this);
         menu->setAttribute(Qt::WA_DeleteOnClose);
+        auto* exportSamples = menu->addAction(tr("导出原始数据"), this, [this] {
+            emit ExportSamplesRequested(SelectedSignalIndices());
+        });
+        exportSamples->setEnabled(!SelectedSignalIndices().isEmpty());
         auto* dense = menu->addAction(dimension_ == TrajectoryDimension::TwoD ? tr("密集纵轴刻度") : tr("密集网格"));
         dense->setObjectName("densePlotGrid");
         dense->setCheckable(true); dense->setChecked(denseGrid_);
@@ -1528,7 +1555,7 @@ bool TrajectoryPlotWidget::eventFilter(QObject* watched, QEvent* event) {
                 auto* mime = new QMimeData;
                 QByteArray payload;
                 QDataStream stream(&payload, QIODevice::WriteOnly);
-                stream << plotId_ << static_cast<int>(dimension_);
+                stream << plotId_ << static_cast<int>(dimension_) << (dragStart_.x() < 20);
                 mime->setData(kTrajectoryPlotMime, payload);
                 drag->setMimeData(mime);
                 headerTitle_->setCursor(Qt::OpenHandCursor);
@@ -1590,7 +1617,8 @@ TrajectoryView::TrajectoryView(QWidget* parent) : QWidget(parent) {
     containerLayout->addWidget(emptyState_, 1);
     splitter_ = new QSplitter(Qt::Vertical, container);
     splitter_->setChildrenCollapsible(false);
-    splitter_->setHandleWidth(3);
+    splitter_->setHandleWidth(0);
+    splitter_->setStyleSheet(QStringLiteral("QSplitter::handle:vertical { background: transparent; }"));
     containerLayout->addWidget(splitter_);
     scroll->setWidget(container);
     layout->addWidget(scroll, 1);
@@ -1617,7 +1645,9 @@ TrajectoryPlotWidget* TrajectoryView::AddPlot(TrajectoryDimension dimension) {
     plot->SetTheme(theme_);
     plot->SetTimeWindow(windowStart_, windowEnd_);
     connect(plot, &TrajectoryPlotWidget::RemoveRequested, this, &TrajectoryView::RemovePlot);
+    connect(plot, &TrajectoryPlotWidget::ReorderRequested, this, &TrajectoryView::ReorderPlot);
     connect(plot, &TrajectoryPlotWidget::ClearAllDisplaysRequested, this, &TrajectoryView::ClearAllDisplaysRequested);
+    connect(plot, &TrajectoryPlotWidget::ExportSamplesRequested, this, &TrajectoryView::ExportSamplesRequested);
     connect(plot, &TrajectoryPlotWidget::FocusRequested, this, [this](int id) {
         focusedPlotId_ = focusedPlotId_ == id ? -1 : id;
         for (auto* existing : plots_) existing->setVisible(focusedPlotId_ < 0 || existing->PlotId() == focusedPlotId_);
@@ -1695,6 +1725,18 @@ void TrajectoryView::RemovePlot(int plotId) {
     emit SignalsChanged();
 }
 
+void TrajectoryView::ReorderPlot(int sourcePlotId, int targetPlotId) {
+    int source = -1, target = -1;
+    for (int i = 0; i < plots_.size(); ++i) {
+        if (plots_[i]->PlotId() == sourcePlotId) source = i;
+        if (plots_[i]->PlotId() == targetPlotId) target = i;
+    }
+    if (source < 0 || target < 0 || source == target) return;
+    plots_.move(source, target);
+    splitter_->insertWidget(target, plots_[target]);
+    for (int i = 0; i < plots_.size(); ++i) plots_[i]->SetPlotOrder(i);
+}
+
 void TrajectoryView::ClearPlots() {
     const auto old = plots_;
     plots_.clear();
@@ -1716,7 +1758,10 @@ void TrajectoryView::UpdateRemoveButtons() {
     const bool hasPlots = !plots_.isEmpty();
     if (emptyState_) emptyState_->setVisible(!hasPlots);
     if (splitter_) splitter_->setVisible(hasPlots);
-    for (auto* plot : plots_) plot->SetRemoveEnabled(true);
+    for (int i = 0; i < plots_.size(); ++i) {
+        plots_[i]->SetPlotOrder(i);
+        plots_[i]->SetRemoveEnabled(true);
+    }
 }
 
 void TrajectoryView::SetTheme(const AppTheme& theme) {

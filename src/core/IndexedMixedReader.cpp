@@ -340,12 +340,25 @@ quint64 IndexedMixedReader::RecordCount() const {
     return count;
 }
 
+QSet<int> IndexedMixedReader::SignalsWithoutRecords() const {
+    QSet<int> empty;
+    if (!IsOpen()) return empty;
+    QSet<quint32> populatedStreams;
+    for (const auto& entry : index_) populatedStreams.insert(entry.streamId);
+    for (const auto& stream : format_.streamFormats) {
+        if (populatedStreams.contains(stream.streamId)) continue;
+        for (int i = 0; i < stream.signalCount; ++i) empty.insert(stream.firstSignalIndex + i);
+    }
+    return empty;
+}
+
 bool IndexedMixedReader::ReadSignals(const QVector<int>& signalIndices,
                                      qsizetype cacheBudgetBytes,
                                      MixedReadResult& outResult,
                                      QString& errorMessage,
                                      const MixedReadWindow& window,
-                                     const std::function<bool()>& isCancelled) const {
+                                     const std::function<bool()>& isCancelled,
+                                     const SampleSink& sink) const {
     if (!std::isfinite(window.minX) || std::isnan(window.maxX)
         || window.minX < 0 || window.maxX < window.minX) {
         errorMessage = QStringLiteral("读取时间范围非法");
@@ -395,7 +408,7 @@ bool IndexedMixedReader::ReadSignals(const QVector<int>& signalIndices,
     // minimum that silently multiplies the budget when hundreds of fields are selected.
     const quint64 maxPointsPerSignal = quint64(result.cacheBudgetBytes)
         / (quint64(selected.size()) * 32u);
-    if (maxPointsPerSignal < 8) {
+    if (!sink && maxPointsPerSignal < 8) {
         errorMessage = QStringLiteral("所选字段过多，请增加缓存预算或减少选择");
         return false;
     }
@@ -412,16 +425,18 @@ bool IndexedMixedReader::ReadSignals(const QVector<int>& signalIndices,
     };
     QHash<quint32, quint64> totalByStream;
     QHash<quint32, quint64> chunksByStream;
-    for (const auto& entry : index_) {
-        if (selectedByStream.contains(entry.streamId) && intersects(entry)) {
-            totalByStream[entry.streamId] += entry.recordCount;
-            ++chunksByStream[entry.streamId];
+    if (!sink) {
+        for (const auto& entry : index_) {
+            if (selectedByStream.contains(entry.streamId) && intersects(entry)) {
+                totalByStream[entry.streamId] += entry.recordCount;
+                ++chunksByStream[entry.streamId];
+            }
         }
     }
     // Chunk counts are an upper bound. For a narrow window whose intersecting
     // chunks exceed the point budget, count timestamps first so local detail is
     // not needlessly reduced because of records outside the viewport.
-    if (std::isfinite(window.maxX)) {
+    if (!sink && std::isfinite(window.maxX)) {
         QSet<quint32> countExactly;
         for (auto it = totalByStream.cbegin(); it != totalByStream.cend(); ++it)
             if (it.value() + 5 * chunksByStream.value(it.key()) > maxPointsPerSignal)
@@ -453,6 +468,7 @@ bool IndexedMixedReader::ReadSignals(const QVector<int>& signalIndices,
     }
     QHash<int, Decimator> decimators;
     for (auto it = selectedByStream.cbegin(); it != selectedByStream.cend(); ++it) {
+        if (sink) break;
         const quint64 total = totalByStream.value(it.key());
         const quint64 overhead = 5 * chunksByStream.value(it.key());
         if (overhead + 8 >= maxPointsPerSignal) {
@@ -489,10 +505,12 @@ bool IndexedMixedReader::ReadSignals(const QVector<int>& signalIndices,
         if (previousSegmentByStream.contains(entry.streamId)
             && previousSegmentByStream.value(entry.streamId) != entry.segmentId) {
             previousTimestampByStream.remove(entry.streamId);
-            for (int flat : selectedByStream.value(entry.streamId)) {
-                decimators[flat].Flush();
-                decimators[flat].series->samples.append(
-                    QPointF(segmentOffset.value(entry.segmentId), qQNaN()));
+            if (!sink) {
+                for (int flat : selectedByStream.value(entry.streamId)) {
+                    decimators[flat].Flush();
+                    decimators[flat].series->samples.append(
+                        QPointF(segmentOffset.value(entry.segmentId), qQNaN()));
+                }
             }
         }
         previousSegmentByStream.insert(entry.streamId, entry.segmentId);
@@ -534,7 +552,14 @@ bool IndexedMixedReader::ReadSignals(const QVector<int>& signalIndices,
                     stats.min = std::min(stats.min, y);
                     stats.max = std::max(stats.max, y);
                 }
-                decimators[flat].Add(QPointF(x, y));
+                if (sink) {
+                    if (!sink(flat, x, y, entry.segmentId, timestamp)) {
+                        errorMessage = QStringLiteral("写入导出采样失败");
+                        return false;
+                    }
+                } else {
+                    decimators[flat].Add(QPointF(x, y));
+                }
             }
             ++result.decodedRecords;
         }

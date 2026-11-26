@@ -9,6 +9,7 @@
 #include "core/RecordParser.h"
 #include "core/SerialFrameAssembler.h"
 #include "core/SeriesProcessing.h"
+#include "core/PlotCsvExporter.h"
 #include "core/TrajectoryData.h"
 #include "core/UnifiedLogWriter.h"
 #include "core/VmcLogReader.h"
@@ -109,6 +110,7 @@ private slots:
     void vmcReaderAndUnifiedRoundTrip();
     void mixedReaderHonorsCacheBudget();
     void mixedWindowQueriesAndAlignment();
+    void widePlotCsvRetainsOriginalSamples();
     void indexedFixedRecordsAndCrossStreamPairing();
     void vmcProvidedSampleRegression();
     void vmcHaSampleRegression();
@@ -844,6 +846,52 @@ void CoreTests::indexedFixedRecordsAndCrossStreamPairing() {
 
 }
 
+void CoreTests::widePlotCsvRetainsOriginalSamples() {
+    QByteArray bytes;
+    QBuffer output(&bytes);
+    QVERIFY(output.open(QIODevice::WriteOnly));
+    QString error;
+    quint64 rows = 0;
+    const quint64 epoch = quint64(1) << 60;
+    const auto produce = [&](const pat::IndexedMixedReader::SampleSink& add, QString&) {
+        // Column two can be produced first. Adjacent raw ticks remain separate
+        // even when their displayed floating-point times are equal.
+        return add(1, 500, 20, 0, epoch + 1)
+            && add(1, 1000, 21, 0, epoch + 2)
+            && add(0, 500, 10, 0, epoch)
+            && add(0, 1000, 11, 0, epoch + 2)
+            && add(0, 1000, 12, 0, epoch + 2);
+    };
+    QVERIFY2(pat::WritePlotCsv(output, {QStringLiteral("A,\"x\""), QStringLiteral("B"), QStringLiteral("C")},
+                             QStringLiteral("ms"), true, produce, rows, error), qPrintable(error));
+    QCOMPARE(rows, quint64(4));
+    QCOMPARE(bytes, QByteArray("\"A,\"\"x\"\"\",\"B\",\"C\",\"time_s\"\r\n"
+                               "10,,,0.5\r\n,20,,0.5\r\n11,21,,1\r\n12,,,1\r\n"));
+    output.close();
+    bytes.clear();
+    QVERIFY(output.open(QIODevice::WriteOnly));
+    QVERIFY2(pat::WritePlotCsv(output, {QStringLiteral("A"), QStringLiteral("B")}, QStringLiteral("sample"),
+                             false, [](const auto& add, QString&) {
+        for (int i = 0; i < 2000; ++i)
+            if (!add(0, i, i, 0, 0)) return false;
+        return add(1, 1024, 1, 0, 0) && add(1, 2000, 2, 0, 0);
+    }, rows, error), qPrintable(error));
+    QCOMPARE(rows, quint64(2001));
+    QVERIFY(bytes.contains("1023,,1023\r\n1024,1,1024\r\n1025,,1025\r\n"));
+    QVERIFY(bytes.endsWith(",2,2000\r\n"));
+    output.close();
+    bytes.clear();
+    QVERIFY(output.open(QIODevice::WriteOnly));
+    QVERIFY2(pat::WritePlotCsv(output, {"A1", "B1", "A2"}, "s", true,
+        [](const auto& add, QString&) {
+            return add(0, 1, 10, 0, 1) && add(2, 1, 11, 0, 1)
+                && add(1, 2, 20, 0, 2) && add(1, 3, 21, 0, 3);
+        }, rows, error, {}, {"a", "b", "a"}, {"A", "B", "A"}), qPrintable(error));
+    QCOMPARE(rows, quint64(2));
+    QCOMPARE(bytes, QByteArray("\"A1\",\"A2\",\"A - time_s\",\"B1\",\"B - time_s\"\r\n"
+                               "10,11,1,20,2\r\n,,,21,3\r\n"));
+}
+
 void CoreTests::mixedWindowQueriesAndAlignment() {
     QTemporaryDir dir;
     const QString sourcePath = dir.filePath("input.bin");
@@ -936,6 +984,31 @@ void CoreTests::mixedWindowQueriesAndAlignment() {
     QCOMPARE(actualMin, expectedMin); QCOMPARE(actualMax, expectedMax);
     QVERIFY2(reader.ReadDerivedGraph(expression, 4*1024*1024, computed, expressionStats, error, {10000,10100}), qPrintable(error));
     QCOMPARE(computed[1].samples.size(), 11);
+    // Export traverses every sample even when the same window needs plot reduction.
+    quint64 exported = 0;
+    bool valuesMatch = true;
+    const auto exportSample = [&](int id, double x, double value, quint32 segment, quint64 tick) {
+        const int row = int(exported++);
+        valuesMatch = valuesMatch && id == -2 && segment == 0 && tick == 1000 + quint64(row) * 10
+            && x == row * 10 && value == (row % 200 - 100) - 2 * (row & 255);
+        return true;
+    };
+    QVERIFY2(reader.ReadDerivedGraph(expression, 4*1024*1024, computed, expressionStats,
+                                    error, {}, {}, exportSample, -2), qPrintable(error));
+    QVERIFY(valuesMatch);
+    QCOMPARE(exported, quint64(100000));
+    QVERIFY(computed[1].samples.isEmpty());
+    exported = 0;
+    QVERIFY2(reader.ReadSignals({0}, 0, window, error, {10000,10100}, {},
+        [&](int id, double x, double value, quint32 segment, quint64 tick) {
+            const quint64 row = exported++;
+            return id == 0 && segment == 0 && tick == 11000 + 10 * row
+                && x == 10000 + 10 * row && value == double(row) - 100;
+        }), qPrintable(error));
+    QCOMPARE(exported, quint64(11));
+    QVERIFY(window.series[0].samples.isEmpty());
+    QVERIFY(!reader.ReadSignals({0}, 0, window, error, {}, {},
+        [](int, double, double, quint32, quint64) { return false; }));
     QVERIFY2(reader.ReadAlignedSignals({0, 1}, 128 * 1024, aligned, error, {10000, 10100}, {}, 1), qPrintable(error));
     QCOMPARE(aligned.relation.samples.size(), 11);
     QVERIFY(!aligned.reduced);

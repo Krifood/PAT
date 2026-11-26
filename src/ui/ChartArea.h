@@ -48,6 +48,7 @@ signals:
     void ReorderRequested(int fromIndex, int toIndex);
     void HideSignalsRequested(const QVector<int>& indices);
     void ClearAllDisplaysRequested();
+    void ExportSamplesRequested(const QVector<int>& indices);
     void SplitRequested(const QVector<int>& indices);
     void TransformRequested(int signalIndex);
     void VisibleRangeChanged(double minX, double maxX);
@@ -99,6 +100,7 @@ private:
     const QVector<pat::Series>* derivedSeries_ = nullptr;
     QHash<int, pat::DisplayTransform> transforms_;
     QVector<DisplayGroup> groups_;
+    QVector<QVector<int>> preferredOrder_;
     pat::SeriesStatistics stats_;
     bool hasStats_ = false;
     QString axisTitle_ = QStringLiteral("时间 (s)");

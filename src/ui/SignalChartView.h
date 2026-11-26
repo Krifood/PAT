@@ -104,6 +104,7 @@ signals:
     void ReorderRequested(int fromIndex, int toIndex);
     void HideSignalsRequested(const QVector<int>& indices);
     void ClearAllDisplaysRequested();
+    void ExportSamplesRequested(const QVector<int>& indices);
     void SplitRequested(const QVector<int>& indices);
     void TransformRequested(int signalIndex);
 
@@ -201,6 +202,7 @@ private:
     bool rubberShown_ = false;
     QPoint rubberOrigin_;
     bool reorderArmed_ = false;
+    bool reorderGrip_ = false;
     QPoint reorderStartPos_;
     int viewIndex_ = -1;
     qreal plotLeftMargin_ = 56.0;

@@ -8,6 +8,8 @@
 
 namespace pat {
 
+bool NormalizeTimeUnit(const QString& raw, QString& outUnit, double& outFactor);
+
 struct SignalFormat {
     QString name;
     // UI-facing name without the stream prefix used to keep schema 3 signals unique.

@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(ParamAnalysisTool
-  VERSION 0.1.6
+  VERSION 0.1.7
   LANGUAGES CXX
 )
 
@@ -48,6 +48,7 @@ add_library(pat_core
   src/core/FormatDefinition.cpp
   src/core/FormatDocument.cpp
   src/core/FrameExporter.cpp
+  src/core/PlotCsvExporter.cpp
   src/core/InputReader.cpp
   src/core/IndexedMixedReader.cpp
   src/core/AlignedMixedReader.cpp
