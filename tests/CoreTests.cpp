@@ -713,6 +713,14 @@ void CoreTests::indexedFixedRecordsAndCrossStreamPairing() {
         32*1024*1024, fixedDerived, fixedStats, error, {100,110}), qPrintable(error));
     QCOMPARE(fixedDerived[1].samples.size(), 6);
     for (const auto& point : fixedDerived[1].samples) QCOMPARE(point.y(), 10.0);
+    const QVector<pat::MixedAlignment> sparseGraph{
+        {{0,1}, int(pat::SeriesOperation::Divide), false, false, {2,0}, {}, true},
+        {{-1,0}, int(pat::SeriesOperation::Multiply), false, false, {}, {}, true}
+    };
+    QVERIFY2(reader.ReadDerivedGraph(sparseGraph, 32*1024*1024, fixedDerived, fixedStats,
+                                    error, {100,105}), qPrintable(error));
+    QCOMPARE(fixedDerived[0].samples, (QVector<QPointF>{{100,2},{102,2},{104,2}}));
+    QCOMPARE(fixedDerived[1].samples, (QVector<QPointF>{{100,200},{102,204},{104,208}}));
 
     const QByteArray single = SyntheticVmcLog(10000, false);
     const int headerSize = 84 + 22 + QByteArray("temp@i16,count@u8,energy@u64").size();
@@ -798,6 +806,13 @@ void CoreTests::indexedFixedRecordsAndCrossStreamPairing() {
     QCOMPARE(held[1], QPointF(1, 0));
     QCOMPARE(held[2], QPointF(10, 0));
     QCOMPARE(held[3], QPointF(10, 1));
+    // Equal counts in the overlap choose A, and the preceding B is from the same segment.
+    const QVector<pat::MixedAlignment> sparseProduct{
+        {{0,3}, int(pat::SeriesOperation::Multiply), false, false, {}, {}, true}
+    };
+    QVERIFY2(session.LoadSignals({}, error, {9,22}, {}, sparseProduct), qPrintable(error));
+    QCOMPARE(session.Relations().first().samples,
+             (QVector<QPointF>{{10,9900},{20,9702}}));
     QVERIFY(reader.ReadAlignedSignals({0,3}, 128*1024, result, error, {500,505}, {}, 0, false, true));
     QCOMPARE(result.relation.samples.first(), QPointF(500, 1));
     QCOMPARE(result.relation.samples.last(), QPointF(501, 0));
@@ -1137,6 +1152,29 @@ void CoreTests::displayTransformAndDifferenceSeries() {
     QCOMPARE(processing.DerivedSeries()[2].samples.last(), QPointF(1, -35));
     processing.ClearDerivedSignals();
     QVERIFY(processing.DerivedDefinitions().isEmpty());
+
+    // B has fewer events in the overlap, but it remains the denominator.
+    source[0].samples = {{0,5},{1,6},{2,8},{3,10},{4,11},{5,12}};
+    source[1].samples = {{0.5,2},{2.5,0},{4.5,4}};
+    QVERIFY2(processing.AddDerived(0, 1, pat::SeriesOperation::Divide, error,
+                                  false, false, {}, {}, true), qPrintable(error));
+    QVERIFY(processing.AddDerived(0, 2, pat::SeriesOperation::Multiply, error,
+                                 false, false, {}, {}, true));
+    QVERIFY(processing.DerivedDefinitions()[0].unit.isEmpty());
+    QCOMPARE(processing.DerivedDefinitions()[1].unit, QStringLiteral("m/s·°"));
+    processing.RebuildDerived(source);
+    const auto& quotient = processing.DerivedSeries()[0].samples;
+    QCOMPARE(quotient.size(), 3);
+    QCOMPARE(quotient[0], QPointF(.5, 2.5));
+    QCOMPARE(quotient[1].x(), 2.5);
+    QVERIFY(std::isnan(quotient[1].y()));
+    QCOMPARE(quotient[2], QPointF(4.5, 2.75));
+    processing.ClearDerivedSamples();
+    processing.AppendLive(0, {6, 2, 5});
+    processing.AppendLive(1, {6, 0, 5});
+    QCOMPARE(processing.DerivedSeries()[0].samples.first(), QPointF(0,3));
+    QVERIFY(std::isnan(processing.DerivedSeries()[0].samples.last().y()));
+    QCOMPARE(processing.DerivedSeries()[1].samples.first(), QPointF(0,30));
 }
 
 void CoreTests::trajectoryPairsByRecordOrSampleIndex() {

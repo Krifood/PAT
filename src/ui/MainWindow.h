@@ -86,7 +86,8 @@ private:
     void ShowDifferenceDialog(const QVector<int>& suggestedSignals);
     bool CreateDerived(int leftSignal, int rightSignal, pat::SeriesOperation operation,
                        QString& errorMessage, bool interpolate = false, bool holdPrevious = false,
-                       pat::DisplayTransform leftTransform = {}, pat::DisplayTransform rightTransform = {});
+                       pat::DisplayTransform leftTransform = {}, pat::DisplayTransform rightTransform = {},
+                       bool sparseTimeline = false);
     bool CreateDifference(int leftSignal, int rightSignal, QString& errorMessage);
     bool CreateSum(int leftSignal, int rightSignal, QString& errorMessage);
     void ApplyTheme(AppThemeId id, bool persist = true);

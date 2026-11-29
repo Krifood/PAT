@@ -46,7 +46,8 @@ bool MixedDataSession::LoadSignals(const QVector<int>& signalIndices,
     if (!reader_.ReadSignals(normalized, rawBudget, loaded, errorMessage, window, isCancelled)) return false;
     QVector<pat::Series> relations;
     const bool graphMode = std::any_of(alignments.begin(), alignments.end(), [](const auto& a) {
-        return a.operation >= 0 && (std::any_of(a.indices.begin(), a.indices.end(), [](int id) { return id < 0; })
+        return a.operation >= 0 && (a.sparseTimeline || a.operation > int(SeriesOperation::Sum)
+            || std::any_of(a.indices.begin(), a.indices.end(), [](int id) { return id < 0; })
             || a.leftTransform != DisplayTransform{} || a.rightTransform != DisplayTransform{});
     });
     if (graphMode && !reader_.ReadDerivedGraph(alignments, cacheBudgetBytes_ / 2,

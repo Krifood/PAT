@@ -16,7 +16,10 @@ struct DisplayTransform {
     bool operator==(const DisplayTransform&) const = default;
 };
 
-enum class SeriesOperation { Difference, Sum };
+enum class SeriesOperation { Difference, Sum, Multiply, Divide };
+
+QString SeriesOperationSymbol(SeriesOperation operation);
+double EvaluateSeriesOperation(SeriesOperation operation, double left, double right);
 
 struct DerivedSeriesDefinition {
     int leftSignal = -1;
@@ -28,6 +31,7 @@ struct DerivedSeriesDefinition {
     bool holdPrevious = false;
     DisplayTransform leftTransform, rightTransform;
     bool visible = true;
+    bool sparseTimeline = false;
 };
 
 class SeriesProcessing {
@@ -40,7 +44,8 @@ public:
 
     bool AddDerived(int leftSignal, int rightSignal, SeriesOperation operation,
                     QString& errorMessage, bool interpolate = false, bool holdPrevious = false,
-                    DisplayTransform leftTransform = {}, DisplayTransform rightTransform = {});
+                    DisplayTransform leftTransform = {}, DisplayTransform rightTransform = {},
+                    bool sparseTimeline = false);
     bool AddDifference(int leftSignal, int rightSignal, QString& errorMessage);
     bool AddSum(int leftSignal, int rightSignal, QString& errorMessage);
     void RemoveDerivedSignal(int displayIndex);

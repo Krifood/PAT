@@ -185,6 +185,8 @@ QString BuildApplicationStyleSheet(const AppTheme& theme) {
         }
         QComboBox QAbstractItemView { background: @INPUT@; color: @TEXT@;
                                       selection-background-color: @SELECTION@; }
+        QLabel#differencePreview { background: @ALTERNATE@; color: @TEXT@;
+                                   border-radius: 4px; padding: 6px 10px; }
         QPushButton, QToolButton { background: @BUTTON@; color: @TEXT@;
                                   border: 1px solid @BORDER@;
                                   border-radius: 4px; padding: 4px 8px; }

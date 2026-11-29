@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <optional>
 
 namespace pat {
 namespace {
@@ -47,8 +48,8 @@ bool IndexedMixedReader::ReadDerivedGraph(const QVector<MixedAlignment>& graph, 
     }
     for (int i = 0; i < graph.size(); ++i) {
         const auto& node = graph[i];
-        if (node.indices.size() != 2 || node.operation < 0 || node.operation > 1
-            || (node.interpolate && node.holdPrevious)
+        if (node.indices.size() != 2 || node.operation < 0 || node.operation > int(SeriesOperation::Divide)
+            || int(node.interpolate) + int(node.holdPrevious) + int(node.sparseTimeline) > 1
             || !std::isfinite(node.leftTransform.scale) || !std::isfinite(node.leftTransform.offset)
             || !std::isfinite(node.rightTransform.scale) || !std::isfinite(node.rightTransform.offset)) {
             error = QStringLiteral("临时信号表达式非法"); return false;
@@ -66,6 +67,38 @@ bool IndexedMixedReader::ReadDerivedGraph(const QVector<MixedAlignment>& graph, 
         if (!fixedRecords_) return a.tick == b.tick ? 0 : (a.tick < b.tick ? -1 : 1);
         const double tolerance = tolerant ? 1e-9 * std::max({1.0, std::abs(a.x), std::abs(b.x)}) : 0;
         return std::abs(a.x - b.x) <= tolerance ? 0 : (a.x < b.x ? -1 : 1);
+    };
+    using SparseAxes = QHash<quint32, bool>;
+    QVector<std::optional<SparseAxes>> sparseAxes(graph.size());
+    const auto chooseSparseAxes = [&](const Next& left, const Next& right) {
+        QHash<quint32, QPair<quint64, quint64>> counts;
+        Event a, b;
+        bool hasA = left(a), hasB = right(b);
+        std::optional<quint32> segment;
+        bool startedA = false, startedB = false;
+        while (hasA && hasB && error.isEmpty()) {
+            const Event key = compare(a, b) <= 0 ? a : b;
+            if (!segment || *segment != key.segment) {
+                segment = key.segment;
+                startedA = startedB = false;
+            }
+            quint64 countA = 0, countB = 0;
+            while (hasA && compare(a, key) == 0) { ++countA; hasA = left(a); }
+            while (hasB && compare(b, key) == 0) { ++countB; hasB = right(b); }
+            startedA = startedA || countA != 0;
+            startedB = startedB || countB != 0;
+            // Count only events inside both streams' ranges in this segment.
+            if (startedA && startedB && (countA || (hasA && a.segment == key.segment))
+                && (countB || (hasB && b.segment == key.segment))) {
+                auto& count = counts[key.segment];
+                count.first += countA;
+                count.second += countB;
+            }
+        }
+        SparseAxes axes;
+        for (auto it = counts.cbegin(); it != counts.cend(); ++it)
+            axes.insert(it.key(), it.value().first <= it.value().second);
+        return axes;
     };
     QVector<Series> output(graph.size());
     for (int target = 0; target < graph.size(); ++target) {
@@ -130,17 +163,67 @@ bool IndexedMixedReader::ReadDerivedGraph(const QVector<MixedAlignment>& graph, 
             }
             const auto node = graph[-id - 1];
             auto state = std::make_shared<PairCursor>();
+            const auto initialRecords = upperRecords;
+            const auto initialBytes = cursorBytes;
+            const auto initialNodes = expandedNodes;
             state->left = build(node.indices[0]); state->right = build(node.indices[1]);
             if (!state->left || !state->right) return {};
-            return [&, state, node](Event& event) {
+            auto& axes = sparseAxes[-id - 1];
+            if (node.sparseTimeline && !axes) {
+                axes = chooseSparseAxes(state->left, state->right);
+                if (!error.isEmpty()) return {};
+                // Counting consumes cursors. Reopen them and reuse the chosen axes
+                // for downstream expressions and display-window changes in this query.
+                state->left = {}; state->right = {};
+                upperRecords = initialRecords;
+                cursorBytes = initialBytes;
+                expandedNodes = initialNodes;
+                state->left = build(node.indices[0]); state->right = build(node.indices[1]);
+                if (!state->left || !state->right) return {};
+            }
+            return [&, state, node, axes](Event& event) {
                 auto& s = *state;
                 if (!s.started) { s.hasA = s.left(s.a); s.hasB = s.right(s.b); s.started = true; }
                 if (!error.isEmpty()) return false;
                 const auto calculate = [&](double a, double b) {
                     a = node.leftTransform.Apply(a); b = node.rightTransform.Apply(b);
-                    const double value = node.operation == 0 ? a - b : a + b;
+                    const double value = EvaluateSeriesOperation(static_cast<SeriesOperation>(node.operation), a, b);
                     return std::isfinite(value) ? value : qQNaN();
                 };
+                if (axes) {
+                    while (s.hasA && s.hasB && error.isEmpty()) {
+                        const quint32 segment = std::min(s.a.segment, s.b.segment);
+                        const auto choice = axes->constFind(segment);
+                        if (choice == axes->cend() || (*choice ? s.a.segment : s.b.segment) != segment) {
+                            if (compare(s.a, s.b) <= 0) s.hasA = s.left(s.a);
+                            else s.hasB = s.right(s.b);
+                            continue;
+                        }
+                        const bool useA = *choice;
+                        auto& driver = useA ? s.a : s.b;
+                        auto& other = useA ? s.b : s.a;
+                        auto& hasDriver = useA ? s.hasA : s.hasB;
+                        auto& hasOther = useA ? s.hasB : s.hasA;
+                        auto& nextDriver = useA ? s.left : s.right;
+                        auto& nextOther = useA ? s.right : s.left;
+                        auto& previousOther = useA ? s.previousB : s.previousA;
+                        auto& hadOther = useA ? s.hadB : s.hadA;
+                        event = driver;
+                        hasDriver = nextDriver(driver);
+                        while (hasOther && compare(other, event) < 0) {
+                            previousOther = other;
+                            hadOther = true;
+                            hasOther = nextOther(other);
+                        }
+                        if (!hasOther || other.segment != segment) continue;
+                        const bool exact = compare(other, event) == 0;
+                        if (!exact && (!hadOther || previousOther.segment != segment)) continue;
+                        const double otherValue = exact ? other.y : previousOther.y;
+                        event.y = useA ? calculate(event.y, otherValue) : calculate(otherValue, event.y);
+                        return error.isEmpty();
+                    }
+                    return false;
+                }
                 if (node.holdPrevious) {
                     if (!s.hasA || !s.hasB) return false;
                     event = compare(s.a, s.b) <= 0 ? s.a : s.b;

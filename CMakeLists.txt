@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(ParamAnalysisTool
-  VERSION 0.1.7
+  VERSION 0.1.8
   LANGUAGES CXX
 )
 

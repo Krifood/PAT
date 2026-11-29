@@ -991,7 +991,7 @@ void MainWindow::ExportPlotSamples(const QVector<int>& indices) {
         QVector<pat::MixedAlignment> graph;
         for (const auto& d : definitions) {
             graph.append({{d.leftSignal, d.rightSignal}, static_cast<int>(d.operation),
-                          d.interpolate, d.holdPrevious, d.leftTransform, d.rightTransform});
+                          d.interpolate, d.holdPrevious, d.leftTransform, d.rightTransform, d.sparseTimeline});
         }
         QVector<int> raw, derived, ordered;
         for (int id : indices) {
@@ -1504,8 +1504,8 @@ void MainWindow::RequestMixedSignalsForCurrentView() {
         if (signalTreeController_) required = signalTreeController_->CollectCheckedSignalIndices();
         for (const auto& definition : seriesProcessing_.DerivedDefinitions()) {
             alignments.append({{definition.leftSignal, definition.rightSignal},
-                definition.operation == pat::SeriesOperation::Difference ? 0 : 1, definition.interpolate, definition.holdPrevious,
-                definition.leftTransform, definition.rightTransform});
+                static_cast<int>(definition.operation), definition.interpolate, definition.holdPrevious,
+                definition.leftTransform, definition.rightTransform, definition.sparseTimeline});
         }
     }
     mixedLoader_->Request(mixedDataSession_, required, mixedWindow_, alignments);
@@ -1731,7 +1731,7 @@ void MainWindow::ShowSignalActionsMenu(const QVector<int>& targetIndices,
     }
     if (!targetIndices.isEmpty()) {
         if (hasActions) menu.addSeparator();
-        menu.addAction(tr("创建差值/和值关系图..."), this, [this, targetIndices]() {
+        menu.addAction(tr("信号运算…"), this, [this, targetIndices]() {
             ShowDifferenceDialog(targetIndices);
         });
         hasActions = true;
@@ -1831,7 +1831,9 @@ void MainWindow::ShowDifferenceDialog(const QVector<int>& suggestedSignals) {
     DifferenceDialog dialog(formatDocument_.Format(), initialLeft, initialRight, this, seriesProcessing_.DerivedDefinitions());
     if (dialog.exec() != QDialog::Accepted) return;
     QString error;
-    if (!CreateDerived(dialog.LeftSignal(), dialog.RightSignal(), dialog.Operation(), error, dialog.Interpolate(), dialog.HoldPrevious(), dialog.LeftTransform(), dialog.RightTransform())) {
+    if (!CreateDerived(dialog.LeftSignal(), dialog.RightSignal(), dialog.Operation(), error,
+                       dialog.Interpolate(), dialog.HoldPrevious(), dialog.LeftTransform(),
+                       dialog.RightTransform(), dialog.SparseTimeline())) {
         QMessageBox::information(this, tr("无法创建关系图"), error);
     } else {
 #ifdef PAT_ENABLE_QT_CHARTS
@@ -1842,8 +1844,10 @@ void MainWindow::ShowDifferenceDialog(const QVector<int>& suggestedSignals) {
 
 bool MainWindow::CreateDerived(int leftSignal, int rightSignal,
                                pat::SeriesOperation operation, QString& errorMessage, bool interpolate, bool holdPrevious,
-                               pat::DisplayTransform leftTransform, pat::DisplayTransform rightTransform) {
-    if (!seriesProcessing_.AddDerived(leftSignal, rightSignal, operation, errorMessage, interpolate, holdPrevious, leftTransform, rightTransform)) return false;
+                               pat::DisplayTransform leftTransform, pat::DisplayTransform rightTransform,
+                               bool sparseTimeline) {
+    if (!seriesProcessing_.AddDerived(leftSignal, rightSignal, operation, errorMessage, interpolate,
+                                      holdPrevious, leftTransform, rightTransform, sparseTimeline)) return false;
     if (!mixedMode_) {
         seriesProcessing_.RebuildDerived(liveMode_ ? liveSession_.SeriesData() : dataSession_.Series());
     }

@@ -24,6 +24,7 @@ class QMouseEvent;
 class QWheelEvent;
 class QResizeEvent;
 class QGraphicsLineItem;
+class QGraphicsEllipseItem;
 class QGraphicsRectItem;
 class QGraphicsSimpleTextItem;
 class QLineSeries;
@@ -177,6 +178,7 @@ private:
 
     QGraphicsLineItem* crosshair_ = nullptr;
     QVector<QGraphicsSimpleTextItem*> valueLabels_;
+    QVector<QGraphicsEllipseItem*> cursorSamples_;
     QGraphicsRectItem* legendPanel_ = nullptr;
     QVector<QGraphicsSimpleTextItem*> legendLabels_;
     QVector<QGraphicsLineItem*> legendSwatches_;

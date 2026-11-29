@@ -7,6 +7,27 @@
 
 namespace pat {
 
+QString SeriesOperationSymbol(SeriesOperation operation) {
+    switch (operation) {
+    case SeriesOperation::Difference: return QStringLiteral("-");
+    case SeriesOperation::Sum: return QStringLiteral("+");
+    case SeriesOperation::Multiply: return QStringLiteral("×");
+    case SeriesOperation::Divide: return QStringLiteral("÷");
+    }
+    return {};
+}
+
+double EvaluateSeriesOperation(SeriesOperation operation, double left, double right) {
+    if (!std::isfinite(left) || !std::isfinite(right)) return qQNaN();
+    switch (operation) {
+    case SeriesOperation::Difference: return left - right;
+    case SeriesOperation::Sum: return left + right;
+    case SeriesOperation::Multiply: return left * right;
+    case SeriesOperation::Divide: return right == 0.0 ? qQNaN() : left / right;
+    }
+    return qQNaN();
+}
+
 bool DisplayTransform::IsIdentity() const {
     return qFuzzyCompare(scale, 1.0) && qFuzzyIsNull(offset);
 }
@@ -42,9 +63,10 @@ bool SeriesProcessing::AddSum(int leftSignal, int rightSignal, QString& errorMes
 
 bool SeriesProcessing::AddDerived(int leftSignal, int rightSignal, SeriesOperation operation,
                                   QString& errorMessage, bool interpolate, bool holdPrevious,
-                                  DisplayTransform leftTransform, DisplayTransform rightTransform) {
+                                  DisplayTransform leftTransform, DisplayTransform rightTransform,
+                                  bool sparseTimeline) {
     errorMessage.clear();
-    if (interpolate && holdPrevious) {
+    if (int(interpolate) + int(holdPrevious) + int(sparseTimeline) > 1) {
         errorMessage = QStringLiteral("请选择一种时间对齐模式");
         return false;
     }
@@ -54,7 +76,8 @@ bool SeriesProcessing::AddDerived(int leftSignal, int rightSignal, SeriesOperati
         errorMessage = QStringLiteral("派生信号索引无效");
         return false;
     }
-    if (leftSignal == rightSignal && leftTransform == rightTransform) {
+    const bool additive = operation == SeriesOperation::Difference || operation == SeriesOperation::Sum;
+    if (additive && leftSignal == rightSignal && leftTransform == rightTransform) {
         errorMessage = QStringLiteral("请选择两个不同的信号");
         return false;
     }
@@ -72,7 +95,7 @@ bool SeriesProcessing::AddDerived(int leftSignal, int rightSignal, SeriesOperati
         return signal;
     };
     const auto left = field(leftSignal), right = field(rightSignal);
-    if (left.unit != right.unit) {
+    if (additive && left.unit != right.unit) {
         errorMessage = QStringLiteral("两个信号单位不同（%1 / %2），不能直接运算")
                            .arg(left.unit.isEmpty() ? QStringLiteral("无单位") : left.unit,
                                 right.unit.isEmpty() ? QStringLiteral("无单位") : right.unit);
@@ -81,7 +104,7 @@ bool SeriesProcessing::AddDerived(int leftSignal, int rightSignal, SeriesOperati
     for (const auto& existing : definitions_) {
         if (existing.leftSignal == leftSignal && existing.rightSignal == rightSignal
             && existing.operation == operation && existing.interpolate == interpolate
-            && existing.holdPrevious == holdPrevious
+            && existing.holdPrevious == holdPrevious && existing.sparseTimeline == sparseTimeline
             && existing.leftTransform == leftTransform && existing.rightTransform == rightTransform) {
             errorMessage = QStringLiteral("该关系图已经存在");
             return false;
@@ -94,22 +117,37 @@ bool SeriesProcessing::AddDerived(int leftSignal, int rightSignal, SeriesOperati
     definition.operation = operation;
     definition.interpolate = interpolate;
     definition.holdPrevious = holdPrevious;
+    definition.sparseTimeline = sparseTimeline;
     definition.leftTransform = leftTransform;
     definition.rightTransform = rightTransform;
-    const QString operationName = operation == SeriesOperation::Difference
-        ? QStringLiteral("差值") : QStringLiteral("和值");
-    const QString symbol = operation == SeriesOperation::Difference
-        ? QStringLiteral("-") : QStringLiteral("+");
+    QString operationName;
+    switch (operation) {
+    case SeriesOperation::Difference: operationName = QStringLiteral("差值"); break;
+    case SeriesOperation::Sum: operationName = QStringLiteral("和值"); break;
+    case SeriesOperation::Multiply: operationName = QStringLiteral("乘积"); break;
+    case SeriesOperation::Divide: operationName = QStringLiteral("商"); break;
+    }
+    const QString symbol = SeriesOperationSymbol(operation);
     definition.title = QStringLiteral("%1: %2 %3 %4（来源: %5、%6）")
                            .arg(operationName, left.DisplayName(), symbol, right.DisplayName(),
                                 left.QualifiedDisplayName(), right.QualifiedDisplayName());
     definition.unit = left.unit;
+    if (operation == SeriesOperation::Multiply && !right.unit.isEmpty()) {
+        definition.unit = left.unit.isEmpty() ? right.unit : left.unit + QStringLiteral("·") + right.unit;
+    } else if (operation == SeriesOperation::Divide) {
+        if (left.unit == right.unit) definition.unit.clear();
+        else if (!right.unit.isEmpty()) {
+            const QString numerator = left.unit.isEmpty() ? QStringLiteral("1") : left.unit;
+            definition.unit = QStringLiteral("%1/(%2)").arg(numerator, right.unit);
+        }
+    }
     if (!leftTransform.IsIdentity() || !rightTransform.IsIdentity())
         definition.title = QStringLiteral("(%1 × %2 + %3) %4 (%5 × %6 + %7)")
             .arg(left.QualifiedDisplayName()).arg(leftTransform.scale).arg(leftTransform.offset)
             .arg(symbol, right.QualifiedDisplayName()).arg(rightTransform.scale).arg(rightTransform.offset);
     if (interpolate) definition.title += QStringLiteral(" [B 按 A 时间线性插值]");
     if (holdPrevious) definition.title += QStringLiteral(" [共同时间轴·前值保持]");
+    if (sparseTimeline) definition.title += QStringLiteral(" [稀疏时间轴]");
     definitions_.append(definition);
     InitializeDerivedSeries();
     return true;
@@ -148,11 +186,39 @@ void SeriesProcessing::RebuildDerived(const QVector<Series>& source, bool makeDi
         const auto& right = samples(definition.rightSignal);
         const auto evaluate = [&](double a, double b) {
             a = definition.leftTransform.Apply(a); b = definition.rightTransform.Apply(b);
-            return definition.operation == SeriesOperation::Difference ? a - b : a + b;
+            return EvaluateSeriesOperation(definition.operation, a, b);
         };
         auto& output = derivedSeries_[definitionIndex].samples;
         output.reserve(std::min(left.size(), right.size()));
 
+        if (definition.sparseTimeline) {
+            if (left.isEmpty() || right.isEmpty()) continue;
+            const double start = std::max(left.front().x(), right.front().x());
+            const double end = std::min(left.back().x(), right.back().x());
+            if (start > end) continue;
+            const auto first = [&](const auto& points) {
+                return std::lower_bound(points.cbegin(), points.cend(), start,
+                    [](const QPointF& point, double time) { return point.x() < time; });
+            };
+            const auto last = [&](const auto& points) {
+                return std::upper_bound(points.cbegin(), points.cend(), end,
+                    [](double time, const QPointF& point) { return time < point.x(); });
+            };
+            const auto aFirst = first(left), aLast = last(left);
+            const auto bFirst = first(right), bLast = last(right);
+            const bool useA = aLast - aFirst <= bLast - bFirst;
+            const auto& other = useA ? right : left;
+            auto next = first(other);
+            const auto stop = useA ? aLast : bLast;
+            for (auto point = useA ? aFirst : bFirst; point != stop; ++point) {
+                while (next != other.cend() && next->x() < point->x()) ++next;
+                const double otherValue = next != other.cend() && next->x() == point->x()
+                    ? next->y() : std::prev(next)->y();
+                const double result = useA ? evaluate(point->y(), otherValue) : evaluate(otherValue, point->y());
+                output.append({point->x(), std::isfinite(result) ? result : qQNaN()});
+            }
+            continue;
+        }
         if (definition.holdPrevious) {
             qsizetype a = 0, b = 0;
             double lastA = qQNaN(), lastB = qQNaN();
@@ -194,7 +260,8 @@ void SeriesProcessing::RebuildDerived(const QVector<Series>& source, bool makeDi
             const double tolerance = 1e-9 * std::max({1.0, std::abs(leftX), std::abs(rightX)});
             if (std::abs(leftX - rightX) <= tolerance) {
                 const double value = evaluate(left[leftIndex].y(), right[rightIndex].y());
-                if (std::isfinite(value)) output.append(QPointF(leftX, value));
+                if (std::isfinite(value) || definition.operation == SeriesOperation::Divide)
+                    output.append({leftX, std::isfinite(value) ? value : qQNaN()});
                 ++leftIndex;
                 ++rightIndex;
             } else if (leftX < rightX) {
@@ -241,13 +308,13 @@ void SeriesProcessing::AppendLive(quint64 sampleIndex, const QVector<double>& va
         const auto input = [&](int id) { return id >= 0 ? values[id] : computed[DerivedStorageIndex(id)]; };
         const double a = definition.leftTransform.Apply(input(definition.leftSignal));
         const double b = definition.rightTransform.Apply(input(definition.rightSignal));
-        const double value = definition.operation == SeriesOperation::Difference ? a - b : a + b;
+        const double value = EvaluateSeriesOperation(definition.operation, a, b);
         computed[i] = value;
-        if (!std::isfinite(value)) continue;
+        if (!std::isfinite(value) && definition.operation != SeriesOperation::Divide) continue;
         auto& samples = derivedSeries_[i].samples;
         if (definition.holdPrevious && !samples.isEmpty() && samples.last().x() < double(sampleIndex))
             samples.append({double(sampleIndex), samples.last().y()});
-        samples.append(QPointF(static_cast<double>(sampleIndex), value));
+        samples.append({static_cast<double>(sampleIndex), std::isfinite(value) ? value : qQNaN()});
         if (samples.size() > maxSamplesPerSignal) {
             samples.remove(0, samples.size() - maxSamplesPerSignal);
         }

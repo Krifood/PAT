@@ -13,6 +13,7 @@
 #include <QDragEnterEvent>
 #include <QDragMoveEvent>
 #include <QDropEvent>
+#include <QGraphicsEllipseItem>
 #include <QGraphicsLineItem>
 #include <QGraphicsRectItem>
 #include <QGraphicsSimpleTextItem>
@@ -94,7 +95,7 @@ public:
     }
 
     QRectF boundingRect() const override {
-        return QGraphicsSimpleTextItem::boundingRect().adjusted(-4, -2, 4, 2);
+        return QGraphicsSimpleTextItem::boundingRect().adjusted(-8, -2, 4, 2);
     }
 
     void paint(QPainter* painter, const QStyleOptionGraphicsItem* option,
@@ -105,9 +106,8 @@ public:
         painter->drawRoundedRect(boundingRect(), 3, 3);
         // Keep the association with the curve without coloring the numbers.
         const QRectF rect = boundingRect();
-        QColor accent = signalColor_;
-        accent.setAlpha(110);
-        painter->fillRect(QRectF(rect.left(), rect.top() + 2, 1, rect.height() - 4), accent);
+        painter->setBrush(signalColor_);
+        painter->drawRoundedRect(QRectF(rect.left() + 1, rect.top() + 2, 4, rect.height() - 4), 2, 2);
         painter->restore();
         QGraphicsSimpleTextItem::paint(painter, option, widget);
     }
@@ -172,6 +172,7 @@ void SignalChartView::SetTheme(const AppTheme& theme) {
     guidePopup_->setStyleSheet(BuildReadoutStyleSheet(theme_));
     for (auto* label : valueLabels_)
         if (auto* readout = dynamic_cast<CursorValueLabel*>(label)) readout->SetTheme(theme_);
+    for (auto* point : cursorSamples_) point->setPen(QPen(ReadoutBackgroundColor(theme_), 1));
     if (auto* readout = dynamic_cast<CursorValueLabel*>(extremaLabel_)) readout->SetTheme(theme_);
 }
 
@@ -293,8 +294,7 @@ void SignalChartView::Configure(const QString& title,
     headerDescText_ = unit.trimmed();
     headerTitle_ = new QGraphicsSimpleTextItem(chart);
     headerDesc_ = new QGraphicsSimpleTextItem(chart);
-    emptyMessage_ = new QGraphicsSimpleTextItem(
-        tr("当前区间无有效差值/和值\n请检查时间重叠，或使用线性插值模式"), chart);
+    emptyMessage_ = new QGraphicsSimpleTextItem(chart);
     emptyMessage_->setBrush(QBrush(theme_.axisText));
     emptyMessage_->setZValue(900);
     emptyMessage_->hide();
@@ -358,6 +358,7 @@ void SignalChartView::Configure(const QString& title,
     zeroLine_->setParentItem(chart);
 
     valueLabels_.clear();
+    cursorSamples_.clear();
     for (int i = 0; i < series_.size(); ++i) {
         const QColor labelColor = series_.value(i)
             ? series_[i]->pen().color() : theme_.cursorValue;
@@ -365,6 +366,14 @@ void SignalChartView::Configure(const QString& title,
         label->setZValue(1001 + i);
         label->setVisible(false);
         valueLabels_.append(label);
+        if (series_.size() > 1) {
+            auto* point = new QGraphicsEllipseItem(-3, -3, 6, 6, chart);
+            point->setBrush(labelColor);
+            point->setPen(QPen(ReadoutBackgroundColor(theme_), 1));
+            point->setZValue(1000);
+            point->hide();
+            cursorSamples_.append(point);
+        }
     }
 
     if (!rubberBand_) {
@@ -412,7 +421,7 @@ void SignalChartView::SetSeriesSamples(const QVector<QVector<QPointF>>& seriesSa
     if (emptyMessage_) {
         const bool derived = std::any_of(seriesIndices_.begin(), seriesIndices_.end(),
             [](int index) { return index < 0; });
-        emptyMessage_->setText(derived ? tr("当前区间无有效差值/和值\n请检查时间重叠或对齐方式")
+        emptyMessage_->setText(derived ? tr("当前区间无有效运算值\n请检查时间重叠、对齐方式或分母")
                                        : tr("当前时间区间无有效采样"));
         emptyMessage_->setVisible(!hasFinite);
         UpdateHeaderLayout();
@@ -559,6 +568,7 @@ void SignalChartView::SetCursorX(double cursorX) {
 }
 
 void SignalChartView::HideCursor() {
+    for (auto* point : cursorSamples_) point->hide();
     if (crosshair_) crosshair_->setVisible(false);
     for (auto* label : valueLabels_) {
         if (label) label->setVisible(false);
@@ -1602,7 +1612,7 @@ void SignalChartView::UpdateHeaderLayout() {
         QStringList fullNames;
         for (int i = 0; i < series_.size(); ++i) {
             maxLabelWidth = std::max(maxLabelWidth,
-                                    legendMetrics.horizontalAdvance(series_[i]->name()));
+                                    legendMetrics.horizontalAdvance(QStringLiteral("#%1  %2").arg(i + 1).arg(series_[i]->name())));
             const auto* source = displaySources_.value(i);
             fullNames.append(source ? source->name : series_[i]->name());
         }
@@ -1633,7 +1643,7 @@ void SignalChartView::UpdateHeaderLayout() {
             swatch->setVisible(i < signalRows);
             if (i >= rows) continue;
             label->setFont(legendFont);
-            const QString name = i < signalRows ? series_[i]->name() : overflowText;
+            const QString name = i < signalRows ? QStringLiteral("#%1  %2").arg(i + 1).arg(series_[i]->name()) : overflowText;
             label->setText(legendMetrics.elidedText(name, Qt::ElideRight,
                 std::max(0, static_cast<int>(legendWidth - textLeft - inset))));
             label->setPos(textLeft, inset + i * (rowHeight + rowGap));
@@ -1667,6 +1677,7 @@ void SignalChartView::StartReorderDrag() {
 }
 
 void SignalChartView::UpdateCursor(double cursorX) {
+    for (auto* point : cursorSamples_) point->hide();
     lastCursorX_ = cursorX;
     if (!chart() || series_.isEmpty()) return;
 
@@ -1710,7 +1721,7 @@ void SignalChartView::UpdateCursor(double cursorX) {
         const QString keyText = QString::number(sample->x(), 'g', 12);
         const QString valueText = QString::number(value, 'f', 4);
         label->setText(series_.size() > 1
-                           ? QStringLiteral("k:%1  v:%2").arg(keyText, valueText)
+                           ? QStringLiteral("k:%1  v:%2  #%3").arg(keyText, valueText).arg(i + 1)
                            : QStringLiteral("k:%1\nv:%2").arg(keyText, valueText));
         label->setToolTip(tr("最近数据点（不插值；派生图为所选运算结果）\n游标时间: %1\n数据时间: %2\n值: %3")
             .arg(cursorX, 0, 'g', 17).arg(sample->x(), 0, 'g', 17).arg(value, 0, 'g', 17));
@@ -1718,8 +1729,13 @@ void SignalChartView::UpdateCursor(double cursorX) {
         if (!seriesRef) seriesRef = series_.first();
         const QPointF valuePoint = chart()->mapToPosition(QPointF(cursorX, value), seriesRef);
         const QRectF bounds = label->boundingRect();
-        Q_UNUSED(valuePoint)
-        placements.append({label, chart()->plotArea().top() + 22.0, 0.0,
+        if (auto* point = cursorSamples_.value(i)) {
+            point->setPos(chart()->mapToPosition(QPointF(sample->x(), value), seriesRef));
+            point->setVisible(chart()->plotArea().contains(point->pos()));
+        }
+        const qreal desiredTop = series_.size() > 1 ? valuePoint.y() - bounds.height() / 2
+                                                    : chart()->plotArea().top() + 22.0;
+        placements.append({label, desiredTop, 0.0,
                            bounds.width(), bounds.height()});
     }
 
@@ -1730,8 +1746,11 @@ void SignalChartView::UpdateCursor(double cursorX) {
     });
 
     QRectF labelArea = chart()->plotArea().adjusted(2.0, 2.0, -2.0, -2.0);
-    if (extremaLabel_ && extremaLabel_->isVisible() && !infoPositions_.contains(extremaLabel_))
-        labelArea.setTop(std::max(labelArea.top(), extremaLabel_->mapRectToParent(extremaLabel_->boundingRect()).bottom() + 4));
+    if (extremaLabel_ && extremaLabel_->isVisible()) {
+        const QRectF extrema = extremaLabel_->mapRectToParent(extremaLabel_->boundingRect());
+        if (top.x() >= extrema.left() - 6 && top.x() <= extrema.right() + 6)
+            labelArea.setTop(std::max(labelArea.top(), extrema.bottom() + 4));
+    }
     if (labelArea.width() <= 0.0 || labelArea.height() <= 0.0) return;
     const qreal gap = 3.0;
     qreal maxHeight = 0.0;
@@ -1783,6 +1802,22 @@ void SignalChartView::UpdateCursor(double cursorX) {
                     placements[i].top,
                     placements[i - 1].top + placements[i - 1].height + gap);
             }
+        }
+        // Center each touching stack around its samples while preserving clearance.
+        qreal floor = labelArea.top();
+        for (int first = lane.begin; first < lane.end;) {
+            int end = first + 1;
+            qreal excess = placements[first].top - placements[first].desiredTop;
+            while (end < lane.end && placements[end].top <=
+                   placements[end - 1].top + placements[end - 1].height + gap + 0.01) {
+                excess += placements[end].top - placements[end].desiredTop;
+                ++end;
+            }
+            const qreal shift = std::clamp(excess / (end - first), 0.0,
+                                           std::max(0.0, placements[first].top - floor));
+            for (int i = first; i < end; ++i) placements[i].top -= shift;
+            floor = placements[end - 1].top + placements[end - 1].height + gap;
+            first = end;
         }
         lanes.append(lane);
     }

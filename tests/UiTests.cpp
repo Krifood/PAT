@@ -591,6 +591,11 @@ void UiTests::mergedCursorLabelsAvoidCollisionsAndKeepLegendCompact() {
         labelColors.insert(label->brush().color().rgb());
     }
     QCOMPARE(valueRects.size(), signalCount);
+    if (signalCount == 2) {
+        const qreal sampleY = view.chart()->mapToScene(view.chart()->mapToPosition({0.5, 5.0})).y();
+        const qreal stackCenter = (valueRects[0].center().y() + valueRects[1].center().y()) / 2;
+        QVERIFY(qAbs(stackCenter - sampleY) < 3);
+    }
     QCOMPARE(labelColors, QSet<QRgb>{QColor("#ffff00").rgb()});
     for (int i = 0; i < valueRects.size(); ++i) {
         for (int j = i + 1; j < valueRects.size(); ++j) {
@@ -952,6 +957,21 @@ void UiTests::differencePickerSearchSwapAndCreate() {
     QVERIFY(dialog.HoldPrevious());
     auto* alignment = dialog.findChild<QComboBox*>("differenceAlignmentCombo");
     QVERIFY(alignment);
+    auto* operation = dialog.findChild<QComboBox*>("derivedOperationCombo");
+    QVERIFY(operation);
+    dialog.show();
+    QCoreApplication::processEvents();
+    for (auto* combo : {alignment, operation, left, right}) {
+        for (int i = 0; i < combo->count(); ++i)
+            QVERIFY(combo->width() >= combo->fontMetrics().horizontalAdvance(combo->itemText(i)) + 24);
+    }
+    operation->setCurrentIndex(operation->findData(int(pat::SeriesOperation::Multiply)));
+    QVERIFY(dialog.SparseTimeline());
+    QCOMPARE(dialog.Operation(), pat::SeriesOperation::Multiply);
+    operation->setCurrentIndex(operation->findData(int(pat::SeriesOperation::Divide)));
+    QVERIFY(dialog.SparseTimeline());
+    QCOMPARE(dialog.Operation(), pat::SeriesOperation::Divide);
+    operation->setCurrentIndex(operation->findData(int(pat::SeriesOperation::Difference)));
     alignment->setCurrentIndex(2);
     QVERIFY(!dialog.Interpolate());
     QVERIFY(!dialog.HoldPrevious());
@@ -1022,7 +1042,7 @@ void UiTests::differencePickerSearchSwapAndCreate() {
     QGraphicsSimpleTextItem* hint = nullptr;
     for (auto* item : view.chart()->childItems()) {
         auto* label = dynamic_cast<QGraphicsSimpleTextItem*>(item);
-        if (label && label->text().contains(QStringLiteral("无有效差值"))) hint = label;
+        if (label && label->text().contains(QStringLiteral("无有效运算值"))) hint = label;
     }
     QVERIFY(hint && hint->isVisible());
     view.SetSeriesSamples({{{0.5, 0.2}}});

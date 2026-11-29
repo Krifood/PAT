@@ -34,6 +34,7 @@ struct MixedAlignment {
     bool interpolate = false;
     bool holdPrevious = false;
     DisplayTransform leftTransform, rightTransform;
+    bool sparseTimeline = false;
     bool operator==(const MixedAlignment&) const = default;
 };
 

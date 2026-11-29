@@ -38,6 +38,7 @@ public:
     pat::SeriesOperation Operation() const;
     bool Interpolate() const;
     bool HoldPrevious() const;
+    bool SparseTimeline() const;
     pat::DisplayTransform LeftTransform() const;
     pat::DisplayTransform RightTransform() const;
 
