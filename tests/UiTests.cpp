@@ -542,20 +542,23 @@ void UiTests::mixedSignalLabelsUseGroupContext() {
 
 void UiTests::mergedCursorLabelsAvoidCollisionsAndKeepLegendCompact_data() {
     QTest::addColumn<int>("signalCount");
-    QTest::newRow("two") << 2;
-    QTest::newRow("three") << 3;
-    QTest::newRow("six") << 6;
+    QTest::addColumn<double>("slope");
+    QTest::newRow("two") << 2 << 0.0;
+    QTest::newRow("two-sloped") << 2 << 3.0;
+    QTest::newRow("three") << 3 << 0.0;
+    QTest::newRow("six") << 6 << 0.0;
 }
 
 void UiTests::mergedCursorLabelsAvoidCollisionsAndKeepLegendCompact() {
     QFETCH(int, signalCount);
+    QFETCH(double, slope);
     QVector<pat::Series> source(signalCount);
     const QString group = QStringLiteral("超长混合数据分组 [0X00E7]");
     for (int i = 0; i < source.size(); ++i) {
         source[i].name = QStringLiteral("%1 - signal_%2").arg(group).arg(i + 1);
         source[i].unit = QStringLiteral("m/s");
         const double value = 5.0 + i * 0.002;
-        source[i].samples = {{0.0, value}, {1.0, value}};
+        source[i].samples = {{0.0, value - slope / 2}, {0.5, value}, {1.0, value + slope / 2}};
     }
 
     SignalChartView view;
@@ -592,9 +595,22 @@ void UiTests::mergedCursorLabelsAvoidCollisionsAndKeepLegendCompact() {
     }
     QCOMPARE(valueRects.size(), signalCount);
     if (signalCount == 2) {
-        const qreal sampleY = view.chart()->mapToScene(view.chart()->mapToPosition({0.5, 5.0})).y();
-        const qreal stackCenter = (valueRects[0].center().y() + valueRects[1].center().y()) / 2;
-        QVERIFY(qAbs(stackCenter - sampleY) < 3);
+        auto* chart = view.chart();
+        if (slope == 0.0) {
+            const qreal sampleY = chart->mapToScene(chart->mapToPosition({0.5, 5.0})).y();
+            const qreal stackCenter = (valueRects[0].center().y() + valueRects[1].center().y()) / 2;
+            QVERIFY(qAbs(stackCenter - sampleY) < 3);
+        }
+        for (const auto& rect : valueRects) {
+            const double left = chart->mapToValue(chart->mapFromScene(rect.topLeft())).x();
+            const double right = chart->mapToValue(chart->mapFromScene(rect.topRight())).x();
+            const qreal bottomTrace = chart->mapToScene(
+                chart->mapToPosition({left, 5.0 + slope * (left - 0.5)})).y();
+            const qreal topTrace = chart->mapToScene(
+                chart->mapToPosition({right, 5.002 + slope * (right - 0.5)})).y();
+            QVERIFY2(rect.bottom() <= topTrace - 4.5 || rect.top() >= bottomTrace + 4.5,
+                     "merged cursor labels must leave clearance around the traces");
+        }
     }
     QCOMPARE(labelColors, QSet<QRgb>{QColor("#ffff00").rgb()});
     for (int i = 0; i < valueRects.size(); ++i) {

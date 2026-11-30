@@ -50,6 +50,8 @@
 #include <QToolButton>
 #include <cmath>
 #include <limits>
+#include <optional>
+#include <utility>
 
 namespace {
 
@@ -73,6 +75,43 @@ const QPointF* NearestSample(const QVector<QPointF>& samples, double x) {
         }
     }
     return std::isfinite(selected->y()) ? &*selected : nullptr;
+}
+
+// A finite path is continuous inside this X interval. Its clipped extremes
+// describe every Y position occupied by the line in the strip.
+std::optional<std::pair<double, double>> PathYRange(
+    const QList<QPointF>& points, double left, double right, qsizetype& budget) {
+    if (points.isEmpty() || points.first().x() > right || points.last().x() < left)
+        return std::nullopt;
+
+    auto first = std::lower_bound(points.cbegin(), points.cend(), left,
+        [](const QPointF& point, double x) { return point.x() < x; });
+    const auto end = std::upper_bound(first, points.cend(), right,
+        [](double x, const QPointF& point) { return x < point.x(); });
+    const qsizetype count = end - first;
+    if (count > budget) {
+        budget = -1;
+        return std::nullopt;
+    }
+    budget -= count;
+
+    double low = std::numeric_limits<double>::infinity();
+    double high = -low;
+    const auto include = [&](double y) {
+        low = std::min(low, y);
+        high = std::max(high, y);
+    };
+    const auto includeBoundary = [&](auto next, double x) {
+        if (next == points.cbegin() || next == points.cend()) return;
+        const auto& a = *(next - 1);
+        const auto& b = *next;
+        if (a.x() < x && x < b.x())
+            include(std::lerp(a.y(), b.y(), (x - a.x()) / (b.x() - a.x())));
+    };
+    includeBoundary(first, left);
+    includeBoundary(end, right);
+    for (; first != end; ++first) include(first->y());
+    return std::pair{low, high};
 }
 
 // Paint a backing plate, not a glyph outline: outlines obscure small text.
@@ -1846,8 +1885,55 @@ void SignalChartView::UpdateCursor(double cursorX) {
     }
 
     for (const auto& lane : lanes) {
+        // Keep the existing lane packing as a fallback for dense views.
+        // Only probe the displayed paths within this lane's horizontal span.
+        QVector<QPair<qreal, qreal>> occupiedY;
+        qsizetype probeBudget = 4096;
+        constexpr qreal curveClearance = 5.0;
+        if (series_.size() > 1 && !cursorBlocksDetached_) {
+            for (const auto& paths : segmentSeries_) {
+                for (auto* path : paths) {
+                    if (--probeBudget < 0) break;
+                    if (!path->isVisible()) continue;
+                    const auto left = chart()->mapToValue({lane.x - curveClearance, top.y()}, path);
+                    const auto right = chart()->mapToValue({lane.x + lane.width + curveClearance, top.y()}, path);
+                    const auto range = PathYRange(path->points(), std::min(left.x(), right.x()),
+                                                  std::max(left.x(), right.x()), probeBudget);
+                    if (!range) continue;
+                    const qreal a = chart()->mapToPosition({left.x(), range->first}, path).y();
+                    const qreal b = chart()->mapToPosition({left.x(), range->second}, path).y();
+                    occupiedY.append({std::min(a, b) - curveClearance, std::max(a, b) + curveClearance});
+                }
+                if (probeBudget < 0) break;
+            }
+        }
         for (int i = lane.begin; i < lane.end; ++i) {
             auto& placement = placements[i];
+            if (probeBudget >= 0 && !occupiedY.isEmpty()) {
+                const qreal firstTop = i == lane.begin ? labelArea.top()
+                    : placements[i - 1].top + placements[i - 1].height + gap;
+                const qreal lastTop = (i + 1 == lane.end ? labelArea.bottom()
+                    : placements[i + 1].top - gap) - placement.height;
+                const auto clearsCurves = [&](qreal candidate) {
+                    return std::none_of(occupiedY.cbegin(), occupiedY.cend(), [&](const auto& band) {
+                        return candidate < band.second && candidate + placement.height > band.first;
+                    });
+                };
+                if (!clearsCurves(placement.top) && firstTop <= lastTop) {
+                    // Try small offsets first so the readout still tracks its own sample.
+                    for (qreal distance = 4.0; distance <= 48.0; distance += 4.0) {
+                        const qreal above = std::clamp(placement.top - distance, firstTop, lastTop);
+                        const qreal below = std::clamp(placement.top + distance, firstTop, lastTop);
+                        const bool aboveClear = clearsCurves(above);
+                        const bool belowClear = clearsCurves(below);
+                        if (!aboveClear && !belowClear) continue;
+                        placement.top = aboveClear && (!belowClear
+                            || std::abs(above - placement.desiredTop) <= std::abs(below - placement.desiredTop))
+                            ? above : below;
+                        break;
+                    }
+                }
+            }
             const qreal x = lane.placeRight ? lane.x
                                             : lane.x + lane.width - placement.width;
             placement.label->setPos(QPointF(x, placement.top)

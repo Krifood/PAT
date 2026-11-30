@@ -4,25 +4,50 @@ PAT 是基于 C++20、Qt 6 的桌面应用，支持协议模板、离线数据�
 
 ## Windows 构建与发布
 
-安装 CMake 3.20+、C++20 编译器和 Qt 6（需要 Core、Widgets、Charts、Concurrent、SerialPort 模块；开启测试时另需 Test 模块）。支持 Qt 官方的 MSVC/MinGW 套件，也支持 MSYS2 UCRT64。项目根目录执行：
+安装 CMake 3.20+、C++20 编译器和 Qt 6（Core、Widgets、Charts、Concurrent、SerialPort，开启测试时另需 Test）。支持 Qt 官方的 MSVC/MinGW 套件和 MSYS2 UCRT64，MinGW 构建还需要 Ninja。工具链和 Qt 必须匹配。MSVC 默认使用 Visual Studio 2022，请安装“使用 C++ 的桌面开发”和 Windows SDK。
+
+### 常用命令
+
+在项目根目录打开 PowerShell，按需要执行 [Windows 构建脚本](scripts/build_and_run.ps1)：
 
 ```powershell
+# 只编译
+.\scripts\build_and_run.ps1 -Action Build
+
+# 编译并运行自动测试
+.\scripts\build_and_run.ps1 -Action Test
+
+# 编译并启动本次构建生成的程序
+.\scripts\build_and_run.ps1 -Action Run
+
+# 编译、测试，再生成 Windows 便携包
+.\scripts\build_and_run.ps1 -Action Package -WithTests
+
+# 默认操作：编译并打包，跳过测试
 .\scripts\build_and_run.ps1
 ```
 
-脚本默认以 Release 配置编译并输出便携版，不编译或运行测试：
+默认构建目录为 `build/windows`，配置为 `Release`。也可给 `Build` 或 `Run` 加 `-WithTests`。测试失败时脚本会停止，`Run` 和 `Package` 不会继续执行。当前 Windows 配置运行核心测试，串口伪终端和 UI 测试仅在 Unix 配置中注册。
 
-- 目录：`build/windows/package/PAT-Release/`
-- 压缩包：`build/windows/package/PAT-Release-win64.zip`
-- 校验文件：`build/windows/package/PAT-Release-win64.zip.sha256`
+### 构建和打包产物
 
-发布目录已包含 Qt DLL、Windows 平台插件和编译器运行库，目标电脑无需安装 Qt；解压后运行 `bin/pat_app.exe`。Qt 未被自动找到时传入路径，例如：
+- 本机编译程序：MinGW/Ninja 通常为 `build/windows/pat_app.exe`，Visual Studio 通常为 `build/windows/Release/pat_app.exe`。可用 `-Action Run` 启动，脚本会选取实际输出并配置 Qt 运行环境。
+- 便携版程序：`build/windows/package/PAT-Release/bin/pat_app.exe`。便携目录包含 Qt DLL、Windows 平台插件、编译器运行库和 `samples/`，目标电脑无需安装 Qt。
+- 压缩包：`build/windows/package/PAT-Release-win64.zip`。解压到新目录后运行其中的 `bin/pat_app.exe`。
+- SHA-256 校验文件：`build/windows/package/PAT-Release-win64.zip.sha256`。可用 `Get-FileHash .\build\windows\package\PAT-Release-win64.zip -Algorithm SHA256` 计算哈希，与校验文件对照。
+
+重新打包会更新 `PAT-Release` 目录和 ZIP。已解压的旧目录需要重新解压。启动后可在“帮助 → 版本信息”确认实际运行的版本。
+
+### 指定 Qt 或构建目录
+
+Qt 未被自动找到时，用 `-QtRoot` 指向包含 `lib/cmake/Qt6/Qt6Config.cmake` 的套件根目录。以下两条是不同工具链的用法示例：
 
 ```powershell
-.\scripts\build_and_run.ps1 -QtRoot C:\Qt\6.8.3\msvc2022_64
+.\scripts\build_and_run.ps1 -Action Build -QtRoot "C:\Qt\6.8.3\msvc2022_64" -BuildDir build/windows-msvc
+.\scripts\build_and_run.ps1 -Action Build -QtRoot "D:\msys64\ucrt64" -BuildDir build/windows-ucrt64
 ```
 
-MSVC 路径默认使用 Visual Studio 2022 x64（安装“使用 C++ 的桌面开发”及 Windows SDK），ARM64 Qt 自动使用 ARM64；其他 VS 版本用 `-MsvcGenerator` 指定。MinGW Qt 必须配套对应编译器，不能与 MSVC 库混用。切换工具链时使用不同的 `-BuildDir`，避免沿用旧 CMake 缓存。MSVC 已启用 UTF-8 源码和标准 C++20 宏。
+切换工具链时使用独立的 `-BuildDir`。调试构建可加 `-Config Debug`。需要全量重建时，可加 `-Clean` 删除并重建所选构建目录，其中已有的打包产物也会删除。Qt 缺少 SerialPort 时，可显式加 `-DisableSerial` 构建关闭串口采集的版本。使用其他 Visual Studio 版本时可通过 `-MsvcGenerator` 指定生成器，ARM64 Qt 套件会自动选择 ARM64 架构。
 
 ## VS Code 源码诊断
 
@@ -33,8 +58,6 @@ MSVC 路径默认使用 Visual Studio 2022 x64（安装“使用 C++ 的桌面�
 3. 配置成功后若仍残留诊断，执行 `C/C++: Reset IntelliSense Database` 和 `Developer: Reload Window`。若配置失败，应先解决 CMake 输出中的 Qt/编译器错误，不要直接添加全盘 include 路径。
 
 编辑器使用独立目录 `build/vscode`，不与脚本的 `build/local`、`build/windows` 混用。Makefiles/Ninja 会生成 `compile_commands.json`；Visual Studio 生成器不生成该文件，仍可由 CMake Tools 配置提供器获取正确参数。不要同时启用两套 C++ 诊断引擎。本机已安装上述扩展，但尚不能在终端中替你确认 VS Code 窗口里的所有红线都已消失。
-
-常用操作：`-Action Build` 只编译，`-Action Test` 编译并测试，`-Action Run` 编译后启动，`-Action Package` 生成发布件；Build/Run/Package 可加 `-WithTests` 在后续操作前运行测试，测试失败时停止。跳过测试不代表已通过验收，正式交付前应执行显式验证。加 `-Clean` 可重新生成构建目录。如 Qt SDK 未安装 SerialPort，可用 `-DisableSerial` 构建不含实时串口采集的版本，该降级必须显式指定。
 
 ## macOS 自行构建
 
@@ -64,7 +87,7 @@ python3 scripts/convert_vmc_tables.py "参数表目录" "输出目录/会话名"
 
 拖动子图左上角的“⠿”可调整顺序，拖动标题文字到另一兼容子图可合并信号。索引日志的信号树会在说明列标注“源文件无采样”的分组和字段。
 
-“帮助 → 版本信息”可查看构建版本、发布状态、Qt 运行版本及操作系统。“帮助 → 更新日志”可离线查看随应用打包的记录。当前开发检查点为 `0.1.8`（`checkpoint/0.1.8-20261129`），其变更与验证范围见 [更新日志](CHANGELOG.md#018--2026-11-29--信号乘除与组合图读数)。
+“帮助 → 版本信息”可查看构建版本、发布状态、Qt 运行版本及操作系统。“帮助 → 更新日志”可离线查看随应用打包的记录。当前开发版本为 `0.1.18`，承接上一 Windows 发布版 `0.1.17`，包含子图 CSV 导出、VMC 参数表转换、信号乘除和组合图读数改进。版本勘误和验证记录见 [更新日志](CHANGELOG.md)。
 
 对于已知消息在时间戳末尾中断、长度为 `FF` 且后续全部为 `FF` 的末尾残帧，导入会保留此前完整记录，在确认页明确提示忽略条数、字节数和偏移；输出 JSON 的 `source_segments` 保存 `discarded_tail_records`、`discarded_tail_bytes`（含填充）和 `discarded_tail_offset`（原文件字节偏移）。不会补造记录或修改原文件。中途非 FF 数据、未知消息残帧及普通截断仍报错，真实解析失败不再误报为“扫描已取消”。
 
