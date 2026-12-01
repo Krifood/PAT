@@ -124,6 +124,7 @@ private slots:
     void trajectoryTabPlotsOfflineCoordinates();
     void spatialPlotsKeepHistoryMergeAndApplyTransforms();
     void signalSearchOperatesOnMainSelection();
+    void exactFieldSearchComesFirst();
     void displayProcessingWorksWithLiveMergedCharts();
     void differencePickerSearchSwapAndCreate();
     void chartZoomAlignmentFocusAndSharedGuides();
@@ -1715,6 +1716,37 @@ void UiTests::spatialPlotsKeepHistoryMergeAndApplyTransforms() {
     QCOMPARE(view.AddPlot(TrajectoryDimension::ThreeD)->Dimension(),
              TrajectoryDimension::ThreeD);
     QCOMPARE(view.PlotCount(), 1);
+}
+
+void UiTests::exactFieldSearchComesFirst() {
+    MainWindow window;
+    QString error;
+    QVERIFY2(window.formatDocument_.LoadFromJsonText(QStringLiteral(R"({"record_size":3,"signals":[
+        {"name":"health","value_type":"uint8","byte_offset":0},
+        {"name":"alt_gps","value_type":"uint8","byte_offset":1},
+        {"name":"alt","unit":"m","value_type":"uint8","byte_offset":2}]})"), error), qPrintable(error));
+    window.BuildSignalTree();
+    window.signalSearchEdit_->setText("ALT");
+    QCOMPARE(window.signalSearchResults_->topLevelItemCount(), 3);
+    QCOMPARE(window.signalSearchResults_->topLevelItem(0)->text(0), "alt");
+    const auto& format = window.formatDocument_.Format();
+    DifferenceDialog dialog(format, 0, 1);
+    dialog.findChild<QLineEdit*>("differenceASearch")->setText("ALT");
+    QCOMPARE(dialog.LeftSignal(), 2);
+
+    TrajectoryPlotWidget plot(0, TrajectoryDimension::ThreeD);
+    plot.ConfigureSignals(format);
+    auto* combo = plot.findChild<QComboBox*>("trajectoryXCombo");
+    QVERIFY(combo);
+    combo->lineEdit()->selectAll();
+    QTest::keyClicks(combo->lineEdit(), "ALT");
+    combo->completer()->setCompletionPrefix("ALT");
+    auto* matches = combo->completer()->completionModel();
+    QCOMPARE(matches->rowCount(), 3);
+    const auto first = matches->index(0, 0);
+    QCOMPARE(first.data(Qt::UserRole).toInt(), 2);
+    combo->completer()->activated(first);
+    QCOMPARE(combo->currentData().toInt(), 2);
 }
 
 void UiTests::signalSearchOperatesOnMainSelection() {

@@ -86,7 +86,7 @@ DifferenceDialog::DifferenceDialog(const pat::FormatDefinition& format,
     leftCombo_->setObjectName(QStringLiteral("differenceLeftCombo"));
     rightCombo_ = new QComboBox(this);
     rightCombo_->setObjectName(QStringLiteral("differenceRightCombo"));
-    QStringList signalLabels;
+    QStringList signalLabels, fieldNames;
     QVector<int> signalIds;
     for (int i = 0; i < static_cast<int>(format.signalFormats.size()); ++i) {
         const auto& signal = format.signalFormats[static_cast<size_t>(i)];
@@ -94,9 +94,11 @@ DifferenceDialog::DifferenceDialog(const pat::FormatDefinition& format,
         const QString label = signal.unit.isEmpty() ? name
             : tr("%1 (%2)").arg(name, signal.unit);
         signalLabels.append(label);
+        fieldNames.append(signal.DisplayName());
         signalIds.append(i);
     }
     for (int i = 0; i < definitions.size(); ++i) {
+        fieldNames.append(definitions[i].title);
         signalLabels.append(tr("临时 #%1：%2").arg(i + 1).arg(definitions[i].title));
         signalIds.append(pat::SeriesProcessing::DerivedDisplayIndex(i));
     }
@@ -109,7 +111,7 @@ DifferenceDialog::DifferenceDialog(const pat::FormatDefinition& format,
     alignmentCombo_->addItem(tr("稀疏时间轴·取最近前值"), 3);
     alignmentCombo_->setToolTip(tr("稀疏时间轴使用共同时间范围内点数较少的一方；另一方取同刻值或最近前值。"));
     form->addRow(tr("时间对齐"), alignmentCombo_);
-    auto addPicker = [this, form, signalLabels, signalIds](QComboBox* combo, int initial, const QString& side) {
+    auto addPicker = [this, form, signalLabels, signalIds, fieldNames](QComboBox* combo, int initial, const QString& side) {
         auto* box = new QWidget(this);
         auto* rows = new QVBoxLayout(box);
         rows->setContentsMargins(0, 0, 0, 0);
@@ -121,14 +123,23 @@ DifferenceDialog::DifferenceDialog(const pat::FormatDefinition& format,
         rows->addWidget(combo);
         for (int i = 0; i < signalLabels.size(); ++i) combo->addItem(signalLabels[i], signalIds[i]);
         combo->setCurrentIndex(std::max(0, combo->findData(initial)));
-        connect(search, &QLineEdit::textChanged, combo, [combo, signalLabels, signalIds](const QString& text) {
+        connect(search, &QLineEdit::textChanged, combo, [combo, signalLabels, signalIds, fieldNames](const QString& text) {
             const int previous = combo->currentIndex() < 0 ? -1 : combo->currentData().toInt();
             combo->clear();
+            const QString query = text.trimmed();
+            QVector<int> partial;
+            int exactCount = 0;
             for (int i = 0; i < signalLabels.size(); ++i) {
-                if (signalLabels[i].contains(text.trimmed(), Qt::CaseInsensitive)) combo->addItem(signalLabels[i], signalIds[i]);
+                if (fieldNames[i].compare(query, Qt::CaseInsensitive) == 0) {
+                    combo->addItem(signalLabels[i], signalIds[i]);
+                    ++exactCount;
+                } else if (signalLabels[i].contains(query, Qt::CaseInsensitive)) {
+                    partial.append(i);
+                }
             }
+            for (int i : partial) combo->addItem(signalLabels[i], signalIds[i]);
             const int restored = combo->findData(previous);
-            if (restored >= 0) combo->setCurrentIndex(restored);
+            if (restored >= 0 && (exactCount == 0 || restored < exactCount)) combo->setCurrentIndex(restored);
         });
         form->addRow(tr("信号 %1").arg(side), box);
     };

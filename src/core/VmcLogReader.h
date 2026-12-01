@@ -3,12 +3,15 @@
 #include <QByteArray>
 #include <QHash>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 #include <QtGlobal>
 
 #include <functional>
 
 namespace pat {
+
+enum class MixedWireFormat { HaVmc, Aoa };
 
 struct VmcFieldDefinition {
     QString name;
@@ -17,6 +20,7 @@ struct VmcFieldDefinition {
     QString valueType;
     int byteOffset = 0;
     int byteSize = 0;
+    double scale = 1.0;
 };
 
 struct VmcStreamDescriptor {
@@ -27,12 +31,16 @@ struct VmcStreamDescriptor {
     QVector<VmcFieldDefinition> fields;
     int payloadLength = 0;
     QByteArray structureSha256;
+    bool littleEndian = false;
+    QStringList candidateTopics;
 };
 
 struct VmcSourceHeader {
     QByteArray globalHeader;
     QVector<VmcStreamDescriptor> descriptors;
-    QHash<quint16, int> descriptorByMessageId;
+    MixedWireFormat wireFormat = MixedWireFormat::HaVmc;
+    QHash<quint16, int> firstDescriptorById;
+    QHash<quint32, int> routeByIdAndLength;
     qint64 dataOffset = 0;
 };
 
@@ -42,6 +50,7 @@ struct VmcRecord {
     quint64 timestamp = 0;
     quint64 sourceSequence = 0;
     QByteArray payload;
+    qint64 sourceOffset = 0;
 };
 
 struct VmcReadSummary {
@@ -58,6 +67,7 @@ struct VmcReadSummary {
     QVector<Fault> faults; // First 10000 regions; aggregate counters cover all regions.
     quint64 skippedRegions = 0;
     quint64 skippedBytes = 0;
+    quint64 ambiguousRecords = 0;
     quint64 recordCount = 0;
     quint64 routedRecordCount = 0;
     quint64 metadataRecordCount = 0;
@@ -69,6 +79,7 @@ struct VmcReadSummary {
 };
 
 struct VmcLogInspection {
+    MixedWireFormat wireFormat = MixedWireFormat::HaVmc;
     qint64 sourceBytes = 0;
     int descriptorCount = 0;
     int fieldCount = 0;

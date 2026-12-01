@@ -30,6 +30,7 @@
 #include <QShowEvent>
 #include <QSignalBlocker>
 #include <QSplitter>
+#include <QSortFilterProxyModel>
 #include <QTimer>
 #include <QToolButton>
 #include <QToolTip>
@@ -88,7 +89,29 @@ bool SignalInGroup(const pat::SignalFormat& signal, const QString& groupPath) {
     return signalGroup == groupPath || signalGroup.startsWith(groupPath + QLatin1Char('/'));
 }
 
-void ConfigureSearchableCombo(QComboBox* combo, const QString& placeholder) {
+constexpr int FieldNameRole = Qt::UserRole + 1;
+
+// Sort only the completion popup. The combo retains its source rows and signal IDs.
+class FieldCompletionOrder final : public QSortFilterProxyModel {
+public:
+    using QSortFilterProxyModel::QSortFilterProxyModel;
+
+    void SetQuery(const QString& text) {
+        query_ = text.trimmed();
+        invalidate();
+    }
+private:
+    bool lessThan(const QModelIndex& left, const QModelIndex& right) const override {
+        const auto exact = [&](const QModelIndex& index) {
+            return index.data(FieldNameRole).toString().compare(query_, Qt::CaseInsensitive) == 0;
+        };
+        const bool a = exact(left), b = exact(right);
+        return a != b ? a : left.row() < right.row();
+    }
+    QString query_;
+};
+
+void ConfigureSearchableCombo(QComboBox* combo, const QString& placeholder, bool rankFields = true) {
     if (!combo) return;
     combo->setEditable(true);
     combo->setInsertPolicy(QComboBox::NoInsert);
@@ -97,6 +120,13 @@ void ConfigureSearchableCombo(QComboBox* combo, const QString& placeholder) {
     combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     combo->lineEdit()->setPlaceholderText(placeholder);
     if (auto* completer = combo->completer()) {
+        if (rankFields) {
+            auto* order = new FieldCompletionOrder(completer);
+            order->setSourceModel(combo->model());
+            order->sort(0);
+            completer->setModel(order);
+            QObject::connect(combo->lineEdit(), &QLineEdit::textEdited, order, &FieldCompletionOrder::SetQuery);
+        }
         completer->setCaseSensitivity(Qt::CaseInsensitive);
         completer->setCompletionMode(QCompleter::PopupCompletion);
         completer->setFilterMode(Qt::MatchContains);
@@ -708,7 +738,7 @@ void TrajectoryPlotWidget::AddTrack(const TrackSnapshot* snapshot) {
         track.zCombo->setObjectName(primary ? QStringLiteral("trajectoryZCombo")
                                             : QStringLiteral("trajectoryZCombo_%1_%2").arg(plotId_).arg(track.id));
     }
-    ConfigureSearchableCombo(track.groupCombo, tr("搜索分组"));
+    ConfigureSearchableCombo(track.groupCombo, tr("搜索分组"), false);
     ConfigureSearchableCombo(track.xCombo, tr("搜索 X 信号"));
     ConfigureSearchableCombo(track.yCombo, tr("搜索 Y 信号"));
     ConfigureSearchableCombo(track.zCombo, tr("搜索 Z 信号"));
@@ -852,6 +882,7 @@ void TrajectoryPlotWidget::PopulateCoordinateCombos(TrackState& track, int xSign
             const QString label = signal.unit.isEmpty() ? name
                 : tr("%1 (%2)").arg(name, signal.unit);
             combo->addItem(label, i);
+            combo->setItemData(combo->count() - 1, signal.DisplayName(), FieldNameRole);
             const QString tooltip = signal.description.trimmed().isEmpty()
                 ? signal.groupPath : tr("%1\n%2").arg(signal.groupPath, signal.description);
             combo->setItemData(combo->count() - 1, tooltip, Qt::ToolTipRole);

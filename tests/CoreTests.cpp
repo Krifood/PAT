@@ -108,6 +108,7 @@ private slots:
     void trajectoryPairsByRecordOrSampleIndex();
     void displayTransformAndDifferenceSeries();
     void vmcReaderAndUnifiedRoundTrip();
+    void aoaMixedRoutesAndTimeScale();
     void mixedReaderHonorsCacheBudget();
     void mixedWindowQueriesAndAlignment();
     void widePlotCsvRetainsOriginalSamples();
@@ -511,6 +512,75 @@ void CoreTests::vmcHaSampleRegression() {
     pat::MixedDataSession session;
     QVERIFY2(session.Open(binPath, format, error), qPrintable(error));
     QCOMPARE(session.RecordCount(), quint64(9114297));
+}
+
+void CoreTests::aoaMixedRoutesAndTimeScale() {
+    QTemporaryDir dir;
+    QByteArray bytes(84, '\0');
+    const auto describe = [&](const QByteArray& topic, const QByteArray& fields) {
+        bytes += QByteArray::fromHex("a5002301");
+        bytes += topic.leftJustified(16, '\0');
+        AppendLittle<quint16>(bytes, fields.size());
+        bytes += fields;
+    };
+    describe("alpha", "x@i16_5e-2");
+    describe("beta", "x@i16_5e-2");
+    describe("unique", "n@u8");
+    describe("other", "y@u32");
+    describe("conflict", "z@i32");
+    const auto frame = [&](quint32 time, const QByteArray& payload) {
+        bytes += QByteArray::fromHex("5a112301");
+        AppendLittle(bytes, time);
+        bytes += char(payload.size());
+        bytes += payload;
+    };
+    const int firstOffset = bytes.size();
+    frame(1000, QByteArray::fromHex("d8ff"));
+    bytes += QByteArray::fromHex("995aff"); // False sync before two valid AOA records.
+    frame(1001, QByteArray::fromHex("07"));
+    frame(1002, QByteArray::fromHex("01020304"));
+    const QString aoa = dir.filePath("aoa.bin"), ha = dir.filePath("ha.bin");
+    QFile file(aoa);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write(bytes), bytes.size());
+    file.close();
+    file.setFileName(ha);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QVERIFY(file.write(SyntheticVmcLog(2)) > 0);
+    file.close();
+    QString error;
+    pat::VmcLogInspection inspection;
+    QVERIFY2(pat::VmcLogReader().Inspect(aoa, inspection, error), qPrintable(error));
+    QCOMPARE(inspection.descriptorCount, 5);
+    QCOMPARE(inspection.summary.ambiguousRecords, 2ULL);
+    QCOMPARE(inspection.summary.skippedRegions, 1ULL);
+    QCOMPARE(inspection.summary.skippedBytes, 3ULL);
+    pat::UnifiedLogWriteOptions options;
+    options.automaticTimeScale = true;
+    for (const auto& paths : {QStringList{aoa}, QStringList{aoa, ha}}) {
+        pat::UnifiedLogWriteResult result;
+        QVERIFY2(pat::UnifiedLogWriter().ConvertVmcFiles(paths, dir.filePath("out.patbin"),
+            dir.filePath("out.json"), options, result, error), qPrintable(error));
+        pat::FormatDefinition format;
+        QVERIFY2(pat::LoadFormatFromJson(result.jsonPath, format, error), qPrintable(error));
+        QCOMPARE(format.timestampScale, paths.size() == 1 ? 1e-3 : 1e-9);
+        pat::MixedDataSession session;
+        QVERIFY2(session.Open(result.binaryPath, format, error), qPrintable(error));
+        const auto read = [&](const QString& name, double expectedTime, double expectedValue) {
+            int index = 0;
+            while (index < int(format.signalFormats.size()) && format.signalFormats[index].name != name) ++index;
+            QVERIFY2(index < int(format.signalFormats.size()), qPrintable(name));
+            QVERIFY2(session.LoadSignals({index}, error), qPrintable(error));
+            QCOMPARE(session.Series()[index].samples.size(), 1);
+            const auto point = session.Series()[index].samples.first();
+            QVERIFY(std::abs(point.x() - expectedTime) < 1e-12);
+            QCOMPARE(point.y(), expectedValue);
+        };
+        read("来源待定 (alpha / beta).x", 0, -2.0);
+        read("来源待定 (alpha / beta).source_file_offset", 0, firstOffset);
+        read("unique.n", 0.001, 7);
+        read("来源待定 (other / conflict).byte_3", 0.002, 4);
+    }
 }
 
 void CoreTests::vmcReaderAndUnifiedRoundTrip() {

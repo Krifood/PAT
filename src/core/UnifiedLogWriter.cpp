@@ -104,7 +104,7 @@ QJsonObject SignalJson(const VmcFieldDefinition& field,
     signal.insert(QStringLiteral("byte_offset"), field.byteOffset);
     signal.insert(QStringLiteral("value_type"), field.valueType);
     signal.insert(QStringLiteral("source_type"), field.sourceType);
-    signal.insert(QStringLiteral("scale"), 1.0);
+    signal.insert(QStringLiteral("scale"), field.scale);
     signal.insert(QStringLiteral("bias"), 0.0);
     signal.insert(QStringLiteral("unit"), QString());
     signal.insert(QStringLiteral("description"), QString());
@@ -165,8 +165,12 @@ bool UnifiedLogWriter::ConvertVmcFiles(const QStringList& sourcePaths,
         }
         headers.append(std::move(header));
     }
-    const QByteArray layoutHash = QCryptographicHash::hash(LayoutBytes(streams),
-                                                           QCryptographicHash::Sha256);
+    const bool hasLegacy = std::any_of(headers.cbegin(), headers.cend(), [](const auto& h) {
+        return h.wireFormat == MixedWireFormat::HaVmc;
+    });
+    const double timeScale = options.automaticTimeScale ? (hasLegacy ? 1e-9 : 1e-3) : options.timestampScale;
+    const QString timeUnit = options.automaticTimeScale ? QStringLiteral("s") : options.timestampUnit;
+    QSet<quint32> usedStreams;
 
     QSaveFile output(binaryStage);
     if (!output.open(QIODevice::WriteOnly)) {
@@ -177,7 +181,7 @@ bool UnifiedLogWriter::ConvertVmcFiles(const QStringList& sourcePaths,
     fileHeader.replace(0, 8, QByteArrayLiteral("PATMBIN1"));
     PutLittle<quint16>(fileHeader, 8, 1);
     PutLittle<quint16>(fileHeader, 10, kFileHeaderSize);
-    fileHeader.replace(16, 32, layoutHash);
+
     if (!WriteAll(output, fileHeader, errorMessage)) return false;
 
     QHash<quint64, PendingChunk> pending;
@@ -231,6 +235,9 @@ bool UnifiedLogWriter::ConvertVmcFiles(const QStringList& sourcePaths,
     for (int segmentIndex = 0; segmentIndex < sourcePaths.size(); ++segmentIndex) {
         const auto& sourcePath = sourcePaths[segmentIndex];
         const auto& sourceHeader = headers[segmentIndex];
+        const bool aoa = sourceHeader.wireFormat == MixedWireFormat::Aoa;
+        // A mixed batch uses nanoseconds. A 32-bit millisecond counter fits exactly.
+        const quint64 tickFactor = options.automaticTimeScale && hasLegacy && aoa ? 1000000 : 1;
         QJsonArray metadataFrames;
         VmcReadSummary summary;
         QString writerError;
@@ -258,14 +265,18 @@ bool UnifiedLogWriter::ConvertVmcFiles(const QStringList& sourcePaths,
                     writerError = QStringLiteral("内部流路由丢失");
                     return false;
                 }
+                const quint64 timestamp = record.timestamp * tickFactor;
                 const quint32 streamId = streams[streamIndex].streamId;
+                const bool ambiguous = !descriptor->candidateTopics.isEmpty();
+                if (ambiguous) usedStreams.insert(streamId);
+                const quint32 storedLength = descriptor->payloadLength + (ambiguous ? 8 : 0);
                 const quint64 key = (quint64(quint32(segmentIndex)) << 32) | streamId;
                 auto& chunk = pending[key];
                 if (chunk.recordCount == 0) {
                     chunk.streamId = streamId;
                     chunk.segmentId = quint32(segmentIndex);
-                    chunk.payloadSize = quint32(descriptor->payloadLength);
-                    chunk.firstTimestamp = record.timestamp;
+                    chunk.payloadSize = storedLength;
+                    chunk.firstTimestamp = timestamp;
                     chunk.firstSequence = record.sourceSequence;
                 }
                 if (record.sourceSequence - chunk.firstSequence > std::numeric_limits<quint32>::max()) {
@@ -273,19 +284,25 @@ bool UnifiedLogWriter::ConvertVmcFiles(const QStringList& sourcePaths,
                     auto& fresh = pending[key];
                     fresh.streamId = streamId;
                     fresh.segmentId = quint32(segmentIndex);
-                    fresh.payloadSize = quint32(descriptor->payloadLength);
-                    fresh.firstTimestamp = record.timestamp;
+                    fresh.payloadSize = storedLength;
+                    fresh.firstTimestamp = timestamp;
                     fresh.firstSequence = record.sourceSequence;
                 }
                 auto& target = pending[key];
                 const qsizetype before = target.data.size();
-                AppendLittle<quint64>(target.data, record.timestamp);
+                AppendLittle<quint64>(target.data, timestamp);
                 AppendLittle<quint32>(target.data, quint32(record.sourceSequence - target.firstSequence));
                 AppendLittle<quint16>(target.data, 0);
                 target.data.append(char(record.sourceControl));
                 target.data.append(record.payload);
-                target.firstTimestamp = std::min(target.firstTimestamp, record.timestamp);
-                target.lastTimestamp = std::max(target.lastTimestamp, record.timestamp);
+                if (ambiguous) {
+                    QByteArray offset(8, '\0');
+                    if (descriptor->littleEndian) qToLittleEndian<quint64>(record.sourceOffset, offset.data());
+                    else qToBigEndian<quint64>(record.sourceOffset, offset.data());
+                    target.data.append(offset);
+                }
+                target.firstTimestamp = std::min(target.firstTimestamp, timestamp);
+                target.lastTimestamp = std::max(target.lastTimestamp, timestamp);
                 ++target.recordCount;
                 target.lastTouched = ++touchCounter;
                 bufferedBytes += target.data.size() - before;
@@ -343,6 +360,9 @@ bool UnifiedLogWriter::ConvertVmcFiles(const QStringList& sourcePaths,
             if (result.faultReport.size() < 200) result.faultReport.append(description);
         }
         QJsonObject segment;
+        segment.insert("source_wire_format", aoa ? "aoa_le32" : "ha_vmc_be64");
+        segment.insert("source_tick_multiplier", qint64(tickFactor));
+        segment.insert("ambiguous_record_count", qint64(summary.ambiguousRecords));
         segment.insert(QStringLiteral("segment_id"), segmentIndex);
         segment.insert(QStringLiteral("source_file"), QFileInfo(sourcePath).fileName());
         segment.insert("parse_fault_report", QJsonObject{{"skipped_regions", qint64(summary.skippedRegions)},
@@ -394,6 +414,11 @@ bool UnifiedLogWriter::ConvertVmcFiles(const QStringList& sourcePaths,
     if (!WriteAll(output, footer, errorMessage)) return false;
     const quint64 outputSize = static_cast<quint64>(output.pos());
 
+    streams.removeIf([&](const UnifiedStream& s) {
+        return !s.descriptor.candidateTopics.isEmpty() && !usedStreams.contains(s.streamId);
+    });
+    const QByteArray layoutHash = QCryptographicHash::hash(LayoutBytes(streams), QCryptographicHash::Sha256);
+    fileHeader.replace(16, 32, layoutHash);
     PutLittle<quint64>(fileHeader, 48, indexOffset);
     PutLittle<quint32>(fileHeader, 56, quint32(index.size()));
     PutLittle<quint32>(fileHeader, 60, quint32(streams.size()));
@@ -415,10 +440,10 @@ bool UnifiedLogWriter::ConvertVmcFiles(const QStringList& sourcePaths,
     root.insert(QStringLiteral("storage"), storage);
     QJsonObject timestamp;
     timestamp.insert(QStringLiteral("value_type"), QStringLiteral("uint64"));
-    timestamp.insert(QStringLiteral("unit"), options.timestampScale > 0.0
-        ? options.timestampUnit.trimmed() : QStringLiteral("tick"));
-    if (options.timestampScale > 0.0) {
-        timestamp.insert(QStringLiteral("scale"), options.timestampScale);
+    timestamp.insert(QStringLiteral("unit"), timeScale > 0.0
+        ? timeUnit.trimmed() : QStringLiteral("tick"));
+    if (timeScale > 0.0) {
+        timestamp.insert(QStringLiteral("scale"), timeScale);
     } else {
         timestamp.insert(QStringLiteral("scale"), QJsonValue::Null);
     }
@@ -433,12 +458,23 @@ bool UnifiedLogWriter::ConvertVmcFiles(const QStringList& sourcePaths,
         item.insert(QStringLiteral("source_control"), int(stream.descriptor.sourceControl));
         item.insert(QStringLiteral("source_format"), QString::fromLatin1(stream.descriptor.sourceFormat));
         item.insert(QStringLiteral("payload_length"), stream.descriptor.payloadLength);
-        item.insert(QStringLiteral("endianness"), QStringLiteral("big"));
+        item.insert(QStringLiteral("endianness"), stream.descriptor.littleEndian ? "little" : "big");
+        if (!stream.descriptor.candidateTopics.isEmpty()) {
+            item.insert("candidate_topics", QJsonArray::fromStringList(stream.descriptor.candidateTopics));
+            item.remove("source_control");
+            item["payload_length"] = stream.descriptor.payloadLength + 8;
+        }
         item.insert(QStringLiteral("structure_sha256"),
                     QString::fromLatin1(stream.descriptor.structureSha256.toHex()));
         QJsonArray signalArray;
         for (const auto& field : stream.descriptor.fields) {
             signalArray.append(SignalJson(field, stream.descriptor));
+        }
+        if (!stream.descriptor.candidateTopics.isEmpty()) {
+            QString name = QStringLiteral("source_file_offset");
+            while (std::any_of(stream.descriptor.fields.cbegin(), stream.descriptor.fields.cend(),
+                               [&](const auto& field) { return field.name == name; })) name += '_';
+            signalArray.append(SignalJson({name, name, "u64", "uint64", stream.descriptor.payloadLength, 8}, stream.descriptor));
         }
         item.insert(QStringLiteral("signals"), signalArray);
         streamArray.append(item);

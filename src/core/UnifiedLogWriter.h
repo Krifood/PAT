@@ -14,6 +14,7 @@ struct UnifiedLogWriteOptions {
     QString timestampUnit = QStringLiteral("tick");
     double timestampScale = 0.0;  // Positive values are written to JSON; 0 keeps raw ticks.
     std::function<bool()> isCancelled;
+    bool automaticTimeScale = false;
 };
 
 struct UnifiedLogWriteResult {

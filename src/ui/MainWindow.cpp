@@ -670,10 +670,10 @@ void MainWindow::ImportVmcLog() {
     // file pickers, while headless/test platforms can fall back automatically.
     QFileDialog sourceDialog(this);
     sourceDialog.setObjectName(QStringLiteral("vmcSourceDialog"));
-    sourceDialog.setWindowTitle(tr("选择一个或多个 VMC 日志"));
+    sourceDialog.setWindowTitle(tr("选择一个或多个混合日志（HA/VMC、AOA）"));
     sourceDialog.setFileMode(QFileDialog::ExistingFiles);
     sourceDialog.setAcceptMode(QFileDialog::AcceptOpen);
-    sourceDialog.setNameFilters({tr("VMC 日志 (*.bin *.log)"), tr("所有文件 (*)")});
+    sourceDialog.setNameFilters({tr("混合日志 (*.bin *.log)"), tr("所有文件 (*)")});
     sourceDialog.setLabelText(QFileDialog::Accept, tr("扫描并导入"));
     QSettings settings;
     const QString previousDirectory = settings.value(
@@ -681,9 +681,9 @@ void MainWindow::ImportVmcLog() {
     if (!previousDirectory.isEmpty() && QDir(previousDirectory).exists()) {
         sourceDialog.setDirectory(previousDirectory);
     }
-    UpdateStatus(tr("请选择 VMC 混合日志文件"));
+    UpdateStatus(tr("请选择混合日志文件"));
     if (sourceDialog.exec() != QDialog::Accepted) {
-        UpdateStatus(tr("已取消 VMC 日志导入"));
+        UpdateStatus(tr("已取消混合日志导入"));
         return;
     }
     const QStringList sources = sourceDialog.selectedFiles();
@@ -700,7 +700,7 @@ void MainWindow::ImportVmcLog() {
     QFutureWatcher<InspectionOutcome> scanWatcher;
     QProgressDialog scanProgress(tr("正在扫描日志结构和记录完整性..."), tr("取消"), 0, 0, this);
     scanProgress.setObjectName(QStringLiteral("vmcScanProgress"));
-    scanProgress.setWindowTitle(tr("检查 VMC 混合日志"));
+    scanProgress.setWindowTitle(tr("检查混合日志"));
     scanProgress.setWindowModality(Qt::WindowModal);
     scanProgress.setMinimumDuration(0);
     const auto scanCancelConnection = connect(&scanProgress, &QProgressDialog::canceled, this,
@@ -755,6 +755,9 @@ void MainWindow::ImportVmcLog() {
     int activeStreams = 0;
     for (qsizetype i = 0; i < inspected.files.size(); ++i) {
         const auto& inspection = inspected.files[i];
+        if (inspection.summary.ambiguousRecords)
+            tailWarnings.append(tr("%1：%2 条记录有多个候选来源，已归入“来源待定”。")
+                .arg(FileLeaf(sources[i])).arg(inspection.summary.ambiguousRecords));
         sourceBytes += quint64(std::max<qint64>(0, inspection.sourceBytes));
         records += inspection.summary.recordCount;
         routedRecords += inspection.summary.routedRecordCount;
@@ -764,7 +767,7 @@ void MainWindow::ImportVmcLog() {
         discardedRecords += inspection.summary.discardedTailRecords;
         discardedBytes += inspection.summary.discardedTailBytes;
         if (inspection.summary.skippedRegions > 0) {
-            tailWarnings.append(tr("%1：负载长度故障 %2 处，跳过 %3 字节；%4")
+            tailWarnings.append(tr("%1：异常区段 %2 处，跳过 %3 字节；%4")
                 .arg(FileLeaf(sources[i])).arg(inspection.summary.skippedRegions).arg(inspection.summary.skippedBytes)
                 .arg(!inspection.summary.faults.isEmpty() && !inspection.summary.faults.last().resumed
                     ? tr("尾部未能可靠恢复") : tr("已重新定位有效帧")));
@@ -783,7 +786,7 @@ void MainWindow::ImportVmcLog() {
 
     QDialog inspectionDialog(this);
     inspectionDialog.setObjectName(QStringLiteral("vmcInspectionDialog"));
-    inspectionDialog.setWindowTitle(tr("确认 VMC 日志导入"));
+    inspectionDialog.setWindowTitle(tr("确认混合日志导入"));
     inspectionDialog.resize(600, 360);
     auto* inspectionLayout = new QVBoxLayout(&inspectionDialog);
     auto* summaryLabel = new QLabel(
@@ -812,6 +815,13 @@ void MainWindow::ImportVmcLog() {
     }
     auto* timeForm = new QFormLayout();
     auto* timestampCombo = new QComboBox(&inspectionDialog);
+    QStringList layouts;
+    for (const auto& file : inspected.files) {
+        const QString label = file.wireFormat == pat::MixedWireFormat::Aoa
+            ? tr("AOA 毫秒") : tr("HA/VMC 纳秒");
+        if (!layouts.contains(label)) layouts.append(label);
+    }
+    timestampCombo->addItem(tr("自动（%1 → 秒）").arg(layouts.join(" / ")), -1.0);
     timestampCombo->addItem(tr("纳秒 → 秒（HA/VMC 推荐）"), 1e-9);
     timestampCombo->addItem(tr("微秒 → 秒"), 1e-6);
     timestampCombo->addItem(tr("毫秒 → 秒"), 1e-3);
@@ -820,7 +830,7 @@ void MainWindow::ImportVmcLog() {
     timeForm->addRow(tr("原始时间戳："), timestampCombo);
     inspectionLayout->addLayout(timeForm);
     auto* hint = new QLabel(
-        tr("本类日志的配套文本已验证 systime = 原始时间戳 × 1e-9。"
+        tr("自动按源文件的记录格式识别时间尺度。"
            "若导入其他来源且时间基准不确定，请选择保留原始 tick。"),
         &inspectionDialog);
     hint->setWordWrap(true);
@@ -860,7 +870,7 @@ void MainWindow::ImportVmcLog() {
     auto cancelled = std::make_shared<std::atomic_bool>(false);
     QFutureWatcher<ConversionOutcome> watcher;
     QProgressDialog progress(tr("正在按流转换并建立索引..."), tr("取消"), 0, 0, this);
-    progress.setWindowTitle(tr("导入 VMC 混合日志"));
+    progress.setWindowTitle(tr("导入混合日志"));
     progress.setWindowModality(Qt::WindowModal);
     progress.setMinimumDuration(0);
     const auto cancelConnection = connect(&progress, &QProgressDialog::canceled, this, [cancelled, &progress]() {
@@ -874,7 +884,8 @@ void MainWindow::ImportVmcLog() {
         ConversionOutcome outcome;
         pat::UnifiedLogWriteOptions options;
         options.timestampUnit = timestampUnit;
-        options.timestampScale = timestampScale;
+        options.automaticTimeScale = timestampScale < 0;
+        options.timestampScale = std::max(0.0, timestampScale);
         options.isCancelled = [cancelled]() { return cancelled->load(); };
         pat::UnifiedLogWriter writer;
         outcome.ok = writer.ConvertVmcFiles(sources, binaryPath, jsonPath, options,
@@ -1570,6 +1581,7 @@ void MainWindow::UpdateSignalSearchResults(const QString& query) {
     const QVector<int> checked = signalTreeController_
         ? signalTreeController_->CollectCheckedSignalIndices() : QVector<int>{};
     const auto& format = formatDocument_.Format();
+    QVector<int> exact, partial;
     for (int i = 0; i < static_cast<int>(format.signalFormats.size()); ++i) {
         const auto& signal = format.signalFormats[static_cast<size_t>(i)];
         const QString searchable = QStringLiteral("%1 %2 %3 %4 %5")
@@ -1580,6 +1592,13 @@ void MainWindow::UpdateSignalSearchResults(const QString& query) {
             if (!searchable.contains(term)) { matches = false; break; }
         }
         if (!matches) continue;
+        const bool wholeField = terms.contains(signal.DisplayName(), Qt::CaseInsensitive)
+            || signal.DisplayName().compare(query.trimmed(), Qt::CaseInsensitive) == 0;
+        (wholeField ? exact : partial).append(i);
+    }
+    exact.append(partial);
+    for (int i : exact) {
+        const auto& signal = format.signalFormats[static_cast<size_t>(i)];
         const QString detail = signal.unit.isEmpty() ? signal.description
             : tr("%1  [%2]").arg(signal.description, signal.unit);
         auto* item = new QTreeWidgetItem(signalSearchResults_,
